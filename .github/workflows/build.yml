@@ -1,8 +1,12 @@
 name: Build TV WebView Capture APK
 
 # Self-contained: no other files needed in the repo.
-# Android TV WebView app with on-screen D-pad / OK / BACK / CAP buttons.
-# CAP saves a PNG screenshot + a JSON dump of the page (HTML, scripts, data).
+# Android TV WebView app (Google Photos) with:
+#  - on-screen arrows / OK / BACK / CAP / FAV / HIDE buttons
+#  - own remote navigation (no accidental photo selection, side menu reachable)
+#  - Settings button and right-side date scrubber removed
+#  - star button in the header + MENU key = favorite apps list
+#  - CAP saves a PNG screenshot + a JSON dump of the page
 
 on:
   workflow_dispatch:
@@ -286,14 +290,272 @@ jobs:
           })();
           EOF
 
+          # ---- TV navigation script: runs inside every page ----
+          cat > "$P/app/src/main/assets/tvnav.js" <<'EOF'
+          (function () {
+            if (window.__tvNav) return;
+            window.__tvNav = true;
+
+            var GOLD = '#ffd54f';
+            var T0 = Date.now();
+
+            /* ---------- 1. CSS ---------- */
+            var css = [
+              /* photo / date selection circles are removed, so nothing can get selected */
+              '.QcpS9c{display:none!important;pointer-events:none!important}',
+              /* right-side date scrubber (glider) removed */
+              '.h8plyb,.q2Kjtf{display:none!important}',
+              /* Settings links, and anything hidden from the script below */
+              'a[href$="/settings"],a[href="settings"],[data-tvhide]{display:none!important}',
+              /* strong focus frame: you always see where the remote is */
+              'a:focus,button:focus,input:focus,[role=tab]:focus,[role=button]:focus,[role=menuitem]:focus{outline:3px solid ' + GOLD + '!important;outline-offset:-3px!important}',
+              'a.p137Zd:focus{outline-width:6px!important;outline-offset:-6px!important}',
+              'a.p137Zd{scroll-margin:40px 0}',
+              /* star button (favorite apps) */
+              '#tvfav{width:40px;height:40px;margin:4px;padding:0;border:0;border-radius:20px;background:transparent;color:#f9ab00;font-size:26px;line-height:40px;text-align:center;cursor:pointer;flex:none}',
+              '#tvfav.tvfloat{position:fixed;top:12px;right:140px;z-index:2147483647;background:rgba(0,0,0,.55)}'
+            ].join('\n');
+
+            var st = document.createElement('style');
+            st.id = 'tvnav-css';
+            st.textContent = css;
+            (document.head || document.documentElement).appendChild(st);
+
+            /* ---------- 2. what the remote can reach ---------- */
+            var SEL = 'a[href],button,input,[role=button],[role=tab],[role=menuitem],[role=link],[role=option],[tabindex="0"]';
+
+            function isPhoto(el) { return !!(el && el.classList && el.classList.contains('p137Zd')); }
+            function inNav(el) { return !!(el.closest && el.closest('[role=navigation]')); }
+
+            function shown(el, r) {
+              var cs = getComputedStyle(el);
+              if (cs.visibility === 'hidden' || cs.display === 'none') return false;
+              /* side menu can be taller than the screen: allow items below the edge */
+              if (inNav(el)) return r.right > 0 && r.left < window.innerWidth;
+              if (r.bottom <= 0 || r.top >= window.innerHeight || r.right <= 0 || r.left >= window.innerWidth) return false;
+              var x = (Math.max(r.left, 0) + Math.min(r.right, window.innerWidth)) / 2;
+              var y = (Math.max(r.top, 0) + Math.min(r.bottom, window.innerHeight)) / 2;
+              var hit = document.elementFromPoint(x, y);
+              if (!hit) return false;
+              return el.contains(hit) || hit.contains(el) || (el.parentNode && el.parentNode.contains(hit));
+            }
+
+            function usable(el) {
+              if (el.disabled || el.getAttribute('tabindex') === '-1') return null;
+              if (el.getAttribute('aria-hidden') === 'true') return null;
+              var role = el.getAttribute('role');
+              if (role === 'checkbox' || role === 'slider') return null;
+              var r = el.getBoundingClientRect();
+              if (r.width < 8 || r.height < 8) return null;
+              return shown(el, r) ? r : null;
+            }
+
+            function collect() {
+              var list = document.querySelectorAll(SEL), out = [];
+              for (var i = 0; i < list.length; i++) {
+                var r = usable(list[i]);
+                if (r) out.push({ el: list[i], r: r });
+              }
+              return out;
+            }
+
+            /* ---------- 3. spatial navigation ---------- */
+            function score(c, r, dir, strict) {
+              var cx = c.left + c.width / 2, cy = c.top + c.height / 2;
+              var ex = r.left + r.width / 2, ey = r.top + r.height / 2;
+              var along, across, gap, overlap;
+              if (dir === 'right' || dir === 'left') {
+                along = dir === 'right' ? ex - cx : cx - ex;
+                gap = dir === 'right' ? r.left - c.right : c.left - r.right;
+                across = Math.abs(ey - cy);
+                overlap = r.bottom > c.top + 4 && r.top < c.bottom - 4;
+              } else {
+                along = dir === 'down' ? ey - cy : cy - ey;
+                gap = dir === 'down' ? r.top - c.bottom : c.top - r.bottom;
+                across = Math.abs(ex - cx);
+                overlap = r.right > c.left + 4 && r.left < c.right - 4;
+              }
+              if (along <= 4) return -1;
+              if (strict ? !overlap : across > along * 1.5) return -1;
+              return Math.max(gap, 0) + across * 2;
+            }
+
+            function best(cur, curRect, dir, all) {
+              for (var pass = 0; pass < 2; pass++) {
+                var b = null, bs = 1e12;
+                for (var i = 0; i < all.length; i++) {
+                  var o = all[i];
+                  if (o.el === cur || o.el.contains(cur) || cur.contains(o.el)) continue;
+                  var s = score(curRect, o.r, dir, pass === 0);
+                  if (s >= 0 && s < bs) { bs = s; b = o.el; }
+                }
+                if (b) return b;
+              }
+              return null;
+            }
+
+            function scroller(el) {
+              for (var p = el.parentElement; p && p !== document.documentElement; p = p.parentElement) {
+                var oy = getComputedStyle(p).overflowY;
+                if ((oy === 'auto' || oy === 'scroll') && p.scrollHeight > p.clientHeight + 2) return p;
+              }
+              return document.scrollingElement;
+            }
+
+            function focusEl(el) {
+              try { el.focus({ preventScroll: true }); } catch (e) { try { el.focus(); } catch (e2) { } }
+              /* scrollIntoView also moves the side menu, so items below the screen come into view */
+              try { el.scrollIntoView({ block: inNav(el) ? 'center' : 'nearest', inline: 'nearest' }); } catch (e3) { }
+            }
+
+            function higher(a, b) {
+              return !b || a.r.top < b.r.top - 4 || (Math.abs(a.r.top - b.r.top) <= 4 && a.r.left < b.r.left);
+            }
+
+            function startPoint(all) {
+              var pick = null, i;
+              for (i = 0; i < all.length; i++) if (isPhoto(all[i].el) && higher(all[i], pick)) pick = all[i];
+              if (!pick) for (i = 0; i < all.length; i++) if (higher(all[i], pick)) pick = all[i];
+              if (pick) focusEl(pick.el);
+            }
+
+            function nav(dir, tries) {
+              tries = tries || 0;
+              var cur = document.activeElement, curRect = null;
+              if (cur && cur !== document.body && cur !== document.documentElement) {
+                var r0 = cur.getBoundingClientRect();
+                if (r0.width >= 8 && r0.height >= 8) curRect = r0;
+              }
+              var all = collect();
+              if (!curRect) { startPoint(all); return; }
+
+              var target = best(cur, curRect, dir, all);
+
+              /* up/down inside the photo grid: scroll to load more rows before leaving the grid */
+              if (isPhoto(cur) && (dir === 'up' || dir === 'down') && !(target && isPhoto(target))) {
+                if (tries === 0) {
+                  var sc = scroller(cur);
+                  if (sc) {
+                    var before = sc.scrollTop;
+                    sc.scrollTop = before + (dir === 'down' ? 1 : -1) * Math.round(sc.clientHeight * 0.8);
+                    if (sc.scrollTop !== before) {
+                      setTimeout(function () { nav(dir, 1); }, 180);
+                      return;
+                    }
+                  }
+                } else if (tries < 4) {
+                  setTimeout(function () { nav(dir, tries + 1); }, 150);
+                  return;
+                }
+              }
+              if (target) focusEl(target);
+            }
+
+            /* ---------- 4. keys ---------- */
+            var DIRS = { 37: 'left', 38: 'up', 39: 'right', 40: 'down' };
+            var lastNav = 0;
+
+            function editing(t) {
+              return !!t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.isContentEditable);
+            }
+
+            /* open menu / dialog that currently holds the focus: let the page handle arrows */
+            function popupHasFocus() {
+              var a = document.activeElement;
+              if (!a) return false;
+              var p = a.closest ? a.closest('[role=dialog],[role=alertdialog],[role=menu],[role=listbox]') : null;
+              if (!p) return false;
+              var r = p.getBoundingClientRect();
+              return r.width > 30 && r.height > 30;
+            }
+
+            function stop(e) { e.preventDefault(); e.stopImmediatePropagation(); }
+
+            window.addEventListener('keydown', function (e) {
+              if (editing(document.activeElement)) return;
+              var k = e.keyCode;
+              if (k === 88) { stop(e); return; }                 /* "x" = select shortcut: blocked */
+              if (k === 13 && e.repeat) { stop(e); return; }     /* holding OK never selects */
+              var dir = DIRS[k];
+              if (!dir) return;
+              if (/\/photo\//.test(location.pathname) || popupHasFocus()) return; /* photo viewer / open menu */
+              stop(e);
+              var now = Date.now();
+              if (now - lastNav < 70) return;
+              lastNav = now;
+              nav(dir, 0);
+            }, true);
+
+            window.addEventListener('contextmenu', function (e) { e.preventDefault(); }, true);
+
+            /* ---------- 5. star button instead of Settings ---------- */
+            function ensureFav() {
+              if (document.getElementById('tvfav')) return;
+              var btn = document.createElement('button');
+              btn.id = 'tvfav';
+              btn.type = 'button';
+              btn.setAttribute('aria-label', 'Favorite apps');
+              btn.title = 'Favorite apps';
+              btn.textContent = '\u2605';
+              btn.addEventListener('click', function (e) {
+                e.preventDefault();
+                e.stopPropagation();
+                try { window.AndroidTV.openFavorites(); } catch (x) { }
+              });
+
+              var a = document.querySelector('a[aria-label="Settings"][href$="/settings"]');
+              if (a) {
+                var wrap = a.closest('.DNAsC');
+                if (!wrap) {
+                  wrap = a;
+                  while (wrap.parentElement && wrap.parentElement.getBoundingClientRect().width < 90) wrap = wrap.parentElement;
+                }
+                wrap.setAttribute('data-tvhide', '1');
+                wrap.parentNode.insertBefore(btn, wrap);
+              } else if (Date.now() - T0 > 8000 && document.body) {
+                btn.className = 'tvfloat';
+                document.body.appendChild(btn);
+              }
+            }
+
+            /* ---------- 6. safety net: anything that still gets selected is un-selected ---------- */
+            var fixCount = 0, fixReset = 0;
+            function deselect() {
+              var n = document.querySelectorAll('.QcpS9c[aria-checked="true"]');
+              if (!n.length) return;
+              var now = Date.now();
+              if (now - fixReset > 3000) { fixReset = now; fixCount = 0; }
+              if (fixCount > 40) return;
+              fixCount += n.length;
+              for (var i = 0; i < n.length; i++) n[i].click();
+            }
+
+            var timer = null;
+            function tick() {
+              timer = null;
+              if (!document.getElementById('tvnav-css')) (document.head || document.documentElement).appendChild(st);
+              ensureFav();
+              deselect();
+            }
+            function later() { if (!timer) timer = setTimeout(tick, 250); }
+
+            new MutationObserver(later).observe(document.documentElement,
+              { childList: true, subtree: true, attributes: true, attributeFilter: ['aria-checked'] });
+            tick();
+            setInterval(tick, 3000);
+          })();
+          EOF
+
           cat > "$J/MainActivity.java" <<'EOF'
           package com.local.ytadblock.tv;
 
           import android.annotation.SuppressLint;
           import android.annotation.TargetApi;
           import android.app.Activity;
+          import android.app.AlertDialog;
           import android.content.ActivityNotFoundException;
           import android.content.ContentValues;
+          import android.content.DialogInterface;
           import android.content.Intent;
           import android.graphics.Bitmap;
           import android.graphics.Canvas;
@@ -309,6 +571,7 @@ jobs:
           import android.view.ViewGroup;
           import android.view.WindowManager;
           import android.webkit.CookieManager;
+          import android.webkit.JavascriptInterface;
           import android.webkit.RenderProcessGoneDetail;
           import android.webkit.ValueCallback;
           import android.webkit.WebChromeClient;
@@ -339,8 +602,16 @@ jobs:
 
           public class MainActivity extends Activity {
 
-              // Page that opens at launch. Change this to any URL you want to test.
+              // Page that opens at launch.
               private static final String START_URL = "https://photos.google.com/login";
+
+              // Favorite apps list (star button in the page header, FAV button, MENU key on the remote).
+              // Edit these lines: {"name shown on TV", "address"}
+              private static final String[][] FAVORITES = {
+                      {"Google Photos", "https://photos.google.com/"},
+                      {"Photos: Favourites", "https://photos.google.com/search/CgpGYXZvdXJpdGVzIggSBgoEOgIIASjKvOb3pjQ="},
+                      {"YouTube TV", "https://www.youtube.com/tv"}
+              };
 
               // TV-style user agent.
               private static final String TV_UA =
@@ -350,20 +621,33 @@ jobs:
               private WebView web;
               private LinearLayout panel;
               private TextView keyLabel;
+              private AlertDialog favDialog;
               private String dumpJs = "";
+              private String navJs = "";
               private long lastBack = 0;
 
               private final Runnable hideLabel = new Runnable() {
                   @Override public void run() { keyLabel.setVisibility(View.GONE); }
               };
 
-              @SuppressLint("SetJavaScriptEnabled")
+              // Called from the star button inside the page.
+              private class Bridge {
+                  @JavascriptInterface
+                  public void openFavorites() {
+                      runOnUiThread(new Runnable() {
+                          @Override public void run() { showFavorites(); }
+                      });
+                  }
+              }
+
+              @SuppressLint({"SetJavaScriptEnabled", "AddJavascriptInterface"})
               @Override
               protected void onCreate(Bundle savedInstanceState) {
                   super.onCreate(savedInstanceState);
                   getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
 
                   dumpJs = readAsset("dump.js");
+                  navJs = readAsset("tvnav.js");
 
                   FrameLayout root = new FrameLayout(this);
                   root.setBackgroundColor(Color.BLACK);
@@ -371,6 +655,12 @@ jobs:
                   web = new WebView(this);
                   web.setBackgroundColor(Color.BLACK);
                   web.setFocusable(true);
+                  // Long-press on OK must not select photos / open a context menu.
+                  web.setLongClickable(false);
+                  web.setHapticFeedbackEnabled(false);
+                  web.setOnLongClickListener(new View.OnLongClickListener() {
+                      @Override public boolean onLongClick(View v) { return true; }
+                  });
                   root.addView(web, new FrameLayout.LayoutParams(
                           ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
 
@@ -390,6 +680,8 @@ jobs:
                   cm.setAcceptCookie(true);
                   cm.setAcceptThirdPartyCookies(web, true);
 
+                  web.addJavascriptInterface(new Bridge(), "AndroidTV");
+
                   web.setWebChromeClient(new WebChromeClient());
                   web.setWebViewClient(new WebViewClient() {
                       @Override
@@ -397,6 +689,16 @@ jobs:
                           String scheme = r.getUrl().getScheme();
                           // true = block. Only http(s) stays inside the app.
                           return !("https".equals(scheme) || "http".equals(scheme));
+                      }
+
+                      @Override
+                      public void onPageCommitVisible(WebView v, String url) {
+                          injectNav(v);
+                      }
+
+                      @Override
+                      public void onPageFinished(WebView v, String url) {
+                          injectNav(v);
                       }
 
                       @Override
@@ -414,6 +716,10 @@ jobs:
                   web.requestFocus();
               }
 
+              private void injectNav(WebView v) {
+                  if (!navJs.isEmpty()) v.evaluateJavascript(navJs, null);
+              }
+
               private String readAsset(String name) {
                   try (InputStream in = getAssets().open(name)) {
                       ByteArrayOutputStream out = new ByteArrayOutputStream();
@@ -424,6 +730,29 @@ jobs:
                   } catch (Exception e) {
                       return "";
                   }
+              }
+
+              // ---------------- Favorite apps ----------------
+
+              private void showFavorites() {
+                  if (favDialog != null && favDialog.isShowing()) {
+                      favDialog.dismiss();
+                      return;
+                  }
+                  String[] names = new String[FAVORITES.length];
+                  for (int i = 0; i < FAVORITES.length; i++) names[i] = FAVORITES[i][0];
+
+                  favDialog = new AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+                          .setTitle("Favorite apps")
+                          .setItems(names, new DialogInterface.OnClickListener() {
+                              @Override
+                              public void onClick(DialogInterface d, int which) {
+                                  web.loadUrl(FAVORITES[which][1]);
+                                  web.requestFocus();
+                              }
+                          })
+                          .create();
+                  favDialog.show();
               }
 
               // ---------------- On-screen buttons ----------------
@@ -479,6 +808,7 @@ jobs:
                   panel.addView(row(
                           btn("BACK", new Runnable() { @Override public void run() { handleBack(); } }),
                           btn("CAP", new Runnable() { @Override public void run() { capture(); } }),
+                          btn("FAV", new Runnable() { @Override public void run() { showFavorites(); } }),
                           btn("HIDE", new Runnable() { @Override public void run() { togglePanel(); } })));
 
                   FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(
@@ -551,14 +881,19 @@ jobs:
                       showKey(k);
                   }
 
-                  // Remote buttons that take a capture
-                  if (k == KeyEvent.KEYCODE_MENU || k == KeyEvent.KEYCODE_PROG_RED
-                          || k == KeyEvent.KEYCODE_INFO) {
+                  // MENU button on the remote: favorite apps
+                  if (k == KeyEvent.KEYCODE_MENU) {
+                      if (e.getAction() == KeyEvent.ACTION_UP) showFavorites();
+                      return true;
+                  }
+
+                  // RED or INFO button: capture PNG + JSON
+                  if (k == KeyEvent.KEYCODE_PROG_RED || k == KeyEvent.KEYCODE_INFO) {
                       if (e.getAction() == KeyEvent.ACTION_UP) capture();
                       return true;
                   }
 
-                  // Green button shows / hides the on-screen panel
+                  // GREEN button: show / hide the on-screen panel
                   if (k == KeyEvent.KEYCODE_PROG_GREEN) {
                       if (e.getAction() == KeyEvent.ACTION_UP) togglePanel();
                       return true;
@@ -569,7 +904,7 @@ jobs:
                       return true;
                   }
 
-                  // D-pad, OK, everything else goes to the page normally.
+                  // Arrows, OK, everything else goes to the page (tvnav.js handles the arrows).
                   return super.dispatchKeyEvent(e);
               }
 
@@ -711,6 +1046,7 @@ jobs:
 
               @Override
               protected void onDestroy() {
+                  if (favDialog != null && favDialog.isShowing()) favDialog.dismiss();
                   if (web != null) {
                       ViewGroup p = (ViewGroup) web.getParent();
                       if (p != null) p.removeView(web);
