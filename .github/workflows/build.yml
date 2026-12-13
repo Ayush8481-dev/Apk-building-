@@ -1,12 +1,13 @@
 name: Build Photos TV APK
 
 # Self-contained: no other files needed in the repo.
+# Android phone + TV app (WebView -> photos.google.com) with TV remote pointer.
 
 on:
   workflow_dispatch:
   push:
     tags:
-      - "v*"
+      - 'v*'
 
 permissions:
   contents: write
@@ -17,54 +18,72 @@ jobs:
     timeout-minutes: 30
     steps:
       - name: Set up JDK 17
-        uses: actions/setup-java@v6
+        uses: actions/setup-java@v4
         with:
           distribution: temurin
-          java-version: "17"
+          java-version: '17'
 
       - name: Set up Gradle
-        uses: gradle/actions/setup-gradle@v5
+        uses: gradle/actions/setup-gradle@v4
         with:
-          gradle-version: "8.9"
+          gradle-version: '8.9'
 
       - name: Accept Android SDK licenses
         run: yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null || true
 
       - name: Generate Android project
         run: |
-          mkdir -p "$GITHUB_WORKSPACE/_android" && cd "$GITHUB_WORKSPACE/_android"
-          J=app/src/main/java/app/phototv
-          mkdir -p "$J" app/src/main/res/drawable
+          P="$GITHUB_WORKSPACE/_android"
+          J="$P/app/src/main/java/com/local/ytadblock/tv"
+          mkdir -p "$J" "$P/app/src/main/assets" "$P/app/src/main/res/drawable"
 
-          cat > settings.gradle <<'EOF'
+          cat > "$P/settings.gradle" <<'EOF'
           pluginManagement {
-              repositories { google(); mavenCentral(); gradlePluginPortal() }
+              repositories {
+                  google()
+                  mavenCentral()
+                  gradlePluginPortal()
+              }
           }
           dependencyResolutionManagement {
-              repositories { google(); mavenCentral() }
+              repositories {
+                  google()
+                  mavenCentral()
+              }
           }
           rootProject.name = "Photos"
-          include ":app"
+          include ':app'
           EOF
 
-          cat > gradle.properties <<'EOF'
-          org.gradle.jvmargs=-Xmx2g -Dfile.encoding=UTF-8
-          EOF
-
-          cat > app/build.gradle <<'EOF'
+          cat > "$P/build.gradle" <<'EOF'
           plugins {
-              id "com.android.application" version "8.5.2"
+              id 'com.android.application' version '8.5.2' apply false
           }
+          EOF
+
+          cat > "$P/gradle.properties" <<'EOF'
+          org.gradle.jvmargs=-Xmx2g -Dfile.encoding=UTF-8
+          android.useAndroidX=true
+          android.nonTransitiveRClass=true
+          EOF
+
+          cat > "$P/app/build.gradle" <<'EOF'
+          plugins {
+              id 'com.android.application'
+          }
+
           android {
-              namespace "app.phototv"
+              namespace 'com.local.ytadblock.tv'
               compileSdk 34
+
               defaultConfig {
-                  applicationId "app.phototv"
+                  applicationId 'com.local.ytadblock.tv'
                   minSdk 21
                   targetSdk 34
                   versionCode Integer.parseInt(System.getenv("GITHUB_RUN_NUMBER") ?: "1")
                   versionName "1.0." + (System.getenv("GITHUB_RUN_NUMBER") ?: "1")
               }
+
               signingConfigs {
                   release {
                       storeFile file(System.getenv("KEYSTORE_PATH") ?: "release.jks")
@@ -73,12 +92,14 @@ jobs:
                       keyPassword System.getenv("KEY_PASSWORD") ?: "android"
                   }
               }
+
               buildTypes {
                   release {
                       minifyEnabled false
                       signingConfig signingConfigs.release
                   }
               }
+
               compileOptions {
                   sourceCompatibility JavaVersion.VERSION_17
                   targetCompatibility JavaVersion.VERSION_17
@@ -86,38 +107,44 @@ jobs:
           }
           EOF
 
-          cat > app/src/main/AndroidManifest.xml <<'EOF'
+          cat > "$P/app/src/main/AndroidManifest.xml" <<'EOF'
           <?xml version="1.0" encoding="utf-8"?>
           <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
               <uses-permission android:name="android.permission.INTERNET" />
+              <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+
               <uses-feature android:name="android.software.leanback" android:required="false" />
               <uses-feature android:name="android.hardware.touchscreen" android:required="false" />
 
               <application
-                  android:label="Photos"
-                  android:icon="@drawable/icon"
-                  android:banner="@drawable/banner"
                   android:allowBackup="false"
+                  android:label="Photos"
+                  android:icon="@drawable/ic_launcher"
+                  android:banner="@drawable/banner"
                   android:hardwareAccelerated="true"
                   android:usesCleartextTraffic="false"
-                  android:theme="@android:style/Theme.Black.NoTitleBar.Fullscreen">
+                  android:theme="@android:style/Theme.NoTitleBar.Fullscreen">
+
                   <activity
                       android:name=".MainActivity"
                       android:exported="true"
                       android:launchMode="singleTask"
-                      android:screenOrientation="landscape"
-                      android:windowSoftInputMode="adjustPan"
-                      android:configChanges="keyboard|keyboardHidden|navigation|orientation|screenSize|screenLayout|smallestScreenSize|uiMode|density|fontScale|locale|layoutDirection|touchscreen|colorMode">
+                      android:configChanges="orientation|screenSize|keyboard|keyboardHidden|navigation|uiMode|screenLayout|smallestScreenSize|layoutDirection">
                       <intent-filter>
                           <action android:name="android.intent.action.MAIN" />
                           <category android:name="android.intent.category.LEANBACK_LAUNCHER" />
+                      </intent-filter>
+                      <intent-filter>
+                          <action android:name="android.intent.action.MAIN" />
+                          <category android:name="android.intent.category.LAUNCHER" />
                       </intent-filter>
                   </activity>
               </application>
           </manifest>
           EOF
 
-          cat > app/src/main/res/drawable/icon.xml <<'EOF'
+          cat > "$P/app/src/main/res/drawable/ic_launcher.xml" <<'EOF'
           <vector xmlns:android="http://schemas.android.com/apk/res/android"
               android:width="96dp" android:height="96dp"
               android:viewportWidth="96" android:viewportHeight="96">
@@ -130,7 +157,7 @@ jobs:
           </vector>
           EOF
 
-          cat > app/src/main/res/drawable/banner.xml <<'EOF'
+          cat > "$P/app/src/main/res/drawable/banner.xml" <<'EOF'
           <vector xmlns:android="http://schemas.android.com/apk/res/android"
               android:width="320dp" android:height="180dp"
               android:viewportWidth="320" android:viewportHeight="180">
@@ -146,8 +173,72 @@ jobs:
           </vector>
           EOF
 
+          # Reads only the page layout (buttons, links, positions) when you press CAP
+          cat > "$P/app/src/main/assets/capture.js" <<'EOF'
+          (function () {
+            if (location.hostname !== 'photos.google.com') return '';
+            var KNOWN = ['', 'u', 'photos', 'albums', 'sharing', 'search', 'favorites', 'trash', 'archive',
+              'photo', 'album', 'share', 'explore', 'people', 'login', 'collections', 'updates', 'settings',
+              'things', 'places', 'documents', 'utilities'];
+            function path(u) {
+              try {
+                return new URL(u, location.href).pathname.split('/').map(function (p) {
+                  return KNOWN.indexOf(p) >= 0 || /^\d$/.test(p) ? p : 'ID';
+                }).join('/');
+              } catch (e) { return '?'; }
+            }
+            function clean(s) {
+              s = (s || '').replace(/\s+/g, ' ').trim();
+              if (/account|@/i.test(s)) return '<account>';
+              return s.replace(/\d/g, '#').slice(0, 40);
+            }
+            function box(r) {
+              return Math.round(r.left) + ',' + Math.round(r.top) + ' ' +
+                Math.round(r.width) + 'x' + Math.round(r.height);
+            }
+            function cls(e) {
+              return (e.getAttribute('class') || '').split(' ').slice(0, 3).join('.');
+            }
+            var out = ['=== page ' + path(location.href) + '  view ' + innerWidth + 'x' + innerHeight +
+              '  focus ' + (document.activeElement ? document.activeElement.tagName : '-')];
+            var all = document.querySelectorAll('a[href],button,input,[role],[tabindex]');
+            var count = 0;
+            for (var i = 0; i < all.length && count < 150; i++) {
+              var e = all[i], r = e.getBoundingClientRect();
+              if (!r.width || !r.height || r.bottom < 0 || r.top > innerHeight ||
+                  r.right < 0 || r.left > innerWidth) continue;
+              var tag = e.tagName.toLowerCase(), role = e.getAttribute('role') || '';
+              var href = e.getAttribute('href') ? path(e.getAttribute('href')) : '';
+              // Names are kept only for app controls, never for photos, albums, people or search results
+              var content = e.querySelector('img,[style*="background-image"]') ||
+                href.indexOf('ID') >= 0 || /checkbox|option|gridcell|listitem/.test(role);
+              var control = tag === 'button' || /^(button|tab|menuitem)$/.test(role) || (tag === 'a' && href);
+              var label = content ? '<item>' : control ?
+                clean(e.getAttribute('aria-label') || e.textContent) : '';
+              out.push([tag, role && 'role=' + role,
+                e.hasAttribute('tabindex') ? 'tab=' + e.getAttribute('tabindex') : '',
+                tag === 'input' ? 'type=' + e.type : '',
+                box(r), cls(e) && 'class=' + cls(e),
+                e.getAttribute('jsname') ? 'jsname=' + e.getAttribute('jsname') : '',
+                href && 'href=' + href,
+                label && '"' + label + '"'].filter(Boolean).join(' '));
+              count++;
+            }
+            var nodes = document.querySelectorAll('div,main,c-wiz');
+            for (var j = 0, n = 0; j < nodes.length && n < 10; j++) {
+              var d = nodes[j];
+              if (d.scrollHeight > d.clientHeight + 50 &&
+                  /auto|scroll/.test(getComputedStyle(d).overflowY)) {
+                out.push('scroller ' + box(d.getBoundingClientRect()) + ' class=' + cls(d));
+                n++;
+              }
+            }
+            return out.join('\n');
+          })();
+          EOF
+
           cat > "$J/CursorView.java" <<'EOF'
-          package app.phototv;
+          package com.local.ytadblock.tv;
 
           import android.content.Context;
           import android.graphics.Canvas;
@@ -188,16 +279,24 @@ jobs:
           EOF
 
           cat > "$J/MainActivity.java" <<'EOF'
-          package app.phototv;
+          package com.local.ytadblock.tv;
 
           import android.app.Activity;
           import android.app.AlertDialog;
+          import android.content.ClipData;
+          import android.content.ClipboardManager;
+          import android.content.ContentValues;
+          import android.content.Intent;
           import android.content.SharedPreferences;
+          import android.graphics.Color;
           import android.net.Uri;
           import android.os.Build;
           import android.os.Bundle;
+          import android.os.Environment;
           import android.os.SystemClock;
+          import android.provider.MediaStore;
           import android.util.Log;
+          import android.view.Gravity;
           import android.view.Choreographer;
           import android.view.InputDevice;
           import android.view.KeyEvent;
@@ -213,9 +312,17 @@ jobs:
           import android.webkit.WebView;
           import android.webkit.WebViewClient;
           import android.widget.FrameLayout;
+          import android.widget.TextView;
           import android.widget.Toast;
 
-          import java.util.regex.Pattern;
+          import org.json.JSONArray;
+
+          import java.io.ByteArrayOutputStream;
+          import java.io.File;
+          import java.io.FileOutputStream;
+          import java.io.InputStream;
+          import java.io.OutputStream;
+          import java.util.ArrayList;
 
           public class MainActivity extends Activity implements Choreographer.FrameCallback {
               private static final String START_URL = "https://photos.google.com/login";
@@ -224,8 +331,6 @@ jobs:
                   "Mozilla/5.0 (SMART-TV; LINUX; Tizen 6.5) AppleWebKit/537.36 (KHTML, like Gecko) "
                   + "85.0.4183.93/6.5 TV Safari/537.36";
               private static final int HIDE_AFTER_MS = 6000;
-              private static final Pattern ALLOWED_HOST = Pattern.compile(
-                  "(^|.*\\.)(google\\.[a-z]{2,3}(\\.[a-z]{2})?|googleusercontent\\.com|youtube\\.com)$");
               private static final float[] SPEEDS = { 0.6f, 1f, 1.5f };
               private static final String[] SPEED_NAMES = { "slow", "normal", "fast" };
 
@@ -236,6 +341,9 @@ jobs:
               private WebChromeClient.CustomViewCallback fullscreenCallback;
               private SharedPreferences prefs;
               private Toast lastToast;
+              private TextView capButton;
+              private final ArrayList<String> captures = new ArrayList<>();
+              private boolean usingRemote, pressingCap;
 
               private float x = -1, y = -1, density;
               private boolean cursorMode = true;
@@ -271,6 +379,9 @@ jobs:
                   cursor = new CursorView(this);
                   int size = (int) (36 * density);
                   root.addView(cursor, new FrameLayout.LayoutParams(size, size));
+                  cursor.setVisibility(View.INVISIBLE); // phones never see it
+                  addCapButton();
+                  cursor.bringToFront();
                   setContentView(root);
 
                   if (state != null) lastUrl = state.getString("url", START_URL);
@@ -280,7 +391,6 @@ jobs:
                       x = root.getWidth() / 2f;
                       y = root.getHeight() / 2f;
                       placeCursor();
-                      wake();
                   });
 
                   String crash = prefs.getString("crash", null);
@@ -292,7 +402,7 @@ jobs:
                           .setPositiveButton("OK", null)
                           .show();
                   } else {
-                      toast("OK = click. Hold BACK or press MENU for options.");
+                      toast("TV remote: arrows move pointer, hold BACK for menu.");
                   }
               }
 
@@ -323,6 +433,7 @@ jobs:
               private void startWeb(String url) {
                   web = new WebView(this);
                   root.addView(web, 0, new FrameLayout.LayoutParams(-1, -1));
+                  web.setBackgroundColor(Color.BLACK);
 
                   WebSettings s = web.getSettings();
                   s.setUserAgentString(TV_UA);
@@ -331,8 +442,6 @@ jobs:
                   s.setUseWideViewPort(true);
                   s.setLoadWithOverviewMode(true);
                   s.setMediaPlaybackRequiresUserGesture(false);
-                  s.setAllowFileAccess(false);
-                  s.setAllowContentAccess(false);
 
                   CookieManager.getInstance().setAcceptCookie(true);
                   CookieManager.getInstance().setAcceptThirdPartyCookies(web, true);
@@ -345,15 +454,15 @@ jobs:
                   web.setWebViewClient(new WebViewClient() {
                       @Override
                       public boolean shouldOverrideUrlLoading(WebView v, WebResourceRequest r) {
-                          Uri u = r.getUrl();
-                          boolean ok = "https".equals(u.getScheme()) && u.getHost() != null
-                              && ALLOWED_HOST.matcher(u.getHost()).matches();
-                          return !ok; // block everything outside Google
+                          String scheme = r.getUrl().getScheme();
+                          // true = block. Only http(s) stays inside the app.
+                          return !("https".equals(scheme) || "http".equals(scheme));
                       }
 
                       @Override
                       public void doUpdateVisitedHistory(WebView v, String newUrl, boolean isReload) {
                           lastUrl = newUrl;
+                          updateCapButton(newUrl);
                           // Single photo open: arrows go to the page. Back in the grid: pointer.
                           boolean viewer = newUrl.startsWith(PHOTOS_URL) && newUrl.contains("/photo/");
                           if (viewer != inViewer) {
@@ -385,6 +494,7 @@ jobs:
                           fullscreenView = view;
                           fullscreenCallback = callback;
                           root.addView(view, new FrameLayout.LayoutParams(-1, -1));
+                          capButton.setVisibility(View.GONE);
                           cursor.setVisibility(View.GONE);
                       }
 
@@ -440,6 +550,12 @@ jobs:
                       return true;
                   }
                   if (fullscreenView != null) return super.dispatchKeyEvent(e);
+                  // Phone keyboards send their keys untouched
+                  if ((e.getFlags() & KeyEvent.FLAG_SOFT_KEYBOARD) != 0) return super.dispatchKeyEvent(e);
+                  if ((code >= KeyEvent.KEYCODE_DPAD_UP && code <= KeyEvent.KEYCODE_DPAD_CENTER)
+                          || code == KeyEvent.KEYCODE_BUTTON_A) {
+                      usingRemote = true;
+                  }
 
                   switch (code) {
                       case KeyEvent.KEYCODE_MENU:
@@ -489,7 +605,8 @@ jobs:
                           cursor.setScaleX(0.8f);
                           cursor.setScaleY(0.8f);
                           pressStart = SystemClock.uptimeMillis();
-                          touch(MotionEvent.ACTION_DOWN);
+                          pressingCap = overCapButton();
+                          if (!pressingCap) touch(MotionEvent.ACTION_DOWN);
                       } else if (!down && pressing) {
                           releasePress(MotionEvent.ACTION_UP);
                           wake();
@@ -574,7 +691,7 @@ jobs:
               /** Shows the pointer and restarts its timer. Returns true if it was hidden. */
               private boolean wake() {
                   cursor.removeCallbacks(hideCursor);
-                  if (!cursorMode || fullscreenView != null) return false;
+                  if (!usingRemote || !cursorMode || fullscreenView != null) return false;
                   boolean wasHidden = cursor.getVisibility() != View.VISIBLE;
                   cursor.setVisibility(View.VISIBLE);
                   cursor.postDelayed(hideCursor, HIDE_AFTER_MS);
@@ -586,7 +703,12 @@ jobs:
                   pressing = false;
                   cursor.setScaleX(1f);
                   cursor.setScaleY(1f);
-                  touch(action);
+                  if (!pressingCap) {
+                      touch(action);
+                  } else if (action == MotionEvent.ACTION_UP) {
+                      capture();
+                  }
+                  pressingCap = false;
               }
 
               private void handleBack(KeyEvent e) {
@@ -625,15 +747,19 @@ jobs:
                       "Reload",
                       cursorMode ? "Use arrow mode" : "Use pointer mode",
                       "Pointer speed: " + SPEED_NAMES[speed] + " (change)",
+                      "Capture this page (text)",
+                      "Share or save captures",
                       "Exit"
                   };
                   new AlertDialog.Builder(this)
                       .setItems(items, (dialog, which) -> {
-                          if (which == 4) {
+                          if (which == 6) {
                               finish();
                               return;
                           }
                           if (web == null) return;
+                          if (which == 4) capture();
+                          if (which == 5) showCaptures();
                           if (which == 0) web.loadUrl(START_URL);
                           if (which == 1) web.reload();
                           if (which == 2) setCursorMode(!cursorMode);
@@ -646,12 +772,135 @@ jobs:
                       .show();
               }
 
+              // ---- Page capture: layout text only, for improving remote control ----
+
+              private void addCapButton() {
+                  capButton = new TextView(this);
+                  capButton.setText("CAP");
+                  capButton.setTextColor(Color.WHITE);
+                  capButton.setBackgroundColor(0xB0D32F2F);
+                  capButton.setGravity(Gravity.CENTER);
+                  capButton.setVisibility(View.GONE);
+                  capButton.setOnClickListener(v -> capture());
+                  capButton.setOnLongClickListener(v -> {
+                      showMenu();
+                      return true;
+                  });
+                  FrameLayout.LayoutParams p = new FrameLayout.LayoutParams(
+                      (int) (56 * density), (int) (40 * density), Gravity.BOTTOM | Gravity.RIGHT);
+                  p.setMargins(0, 0, (int) (16 * density), (int) (72 * density));
+                  root.addView(capButton, p);
+              }
+
+              private void updateCapButton(String url) {
+                  boolean photos = url != null && url.startsWith(PHOTOS_URL) && fullscreenView == null;
+                  capButton.setVisibility(photos ? View.VISIBLE : View.GONE);
+              }
+
+              private boolean overCapButton() {
+                  return capButton.getVisibility() == View.VISIBLE
+                      && x >= capButton.getLeft() && x <= capButton.getRight()
+                      && y >= capButton.getTop() && y <= capButton.getBottom();
+              }
+
+              private void capture() {
+                  if (web == null) return;
+                  web.evaluateJavascript(readAsset("capture.js"), result -> {
+                      String text;
+                      try {
+                          text = new JSONArray("[" + result + "]").getString(0);
+                      } catch (Exception ex) {
+                          text = "";
+                      }
+                      if (text.isEmpty() || isFinishing()) {
+                          toast("Nothing captured. Sign in and open a Photos page first.");
+                          return;
+                      }
+                      if (captures.size() >= 10) captures.remove(0);
+                      captures.add(text);
+                      showCaptures();
+                  });
+              }
+
+              private String allCaptures() {
+                  StringBuilder b = new StringBuilder();
+                  for (String c : captures) b.append(c).append("\n\n");
+                  return b.toString();
+              }
+
+              private void showCaptures() {
+                  if (captures.isEmpty()) {
+                      toast("No captures yet. Press CAP first.");
+                      return;
+                  }
+                  stopMoving();
+                  new AlertDialog.Builder(this)
+                      .setTitle("Pages captured: " + captures.size())
+                      .setMessage("Open the next page and press CAP again, or send the text now.")
+                      .setPositiveButton("Share", (d, w) -> share())
+                      .setNeutralButton("Save file", (d, w) -> save())
+                      .setNegativeButton("Next page", null)
+                      .show();
+              }
+
+              private void share() {
+                  String text = allCaptures();
+                  ClipboardManager clipboard = (ClipboardManager) getSystemService(CLIPBOARD_SERVICE);
+                  clipboard.setPrimaryClip(ClipData.newPlainText("Photos UI", text));
+                  Intent send = new Intent(Intent.ACTION_SEND);
+                  send.setType("text/plain");
+                  send.putExtra(Intent.EXTRA_TEXT, text);
+                  try {
+                      startActivity(Intent.createChooser(send, "Share UI text"));
+                  } catch (Exception ex) {
+                      toast("Sharing is not available. Use Save file.");
+                  }
+              }
+
+              private void save() {
+                  String name = "photos-ui-" + System.currentTimeMillis() + ".txt";
+                  try {
+                      byte[] data = allCaptures().getBytes("UTF-8");
+                      if (Build.VERSION.SDK_INT >= 29) {
+                          ContentValues values = new ContentValues();
+                          values.put(MediaStore.Downloads.DISPLAY_NAME, name);
+                          values.put(MediaStore.Downloads.MIME_TYPE, "text/plain");
+                          Uri uri = getContentResolver()
+                              .insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values);
+                          try (OutputStream out = getContentResolver().openOutputStream(uri)) {
+                              out.write(data);
+                          }
+                          toast("Saved in Downloads: " + name);
+                      } else {
+                          File file = new File(getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS), name);
+                          try (OutputStream out = new FileOutputStream(file)) {
+                              out.write(data);
+                          }
+                          toast("Saved: " + file.getAbsolutePath());
+                      }
+                  } catch (Exception ex) {
+                      toast("Could not save the file.");
+                  }
+              }
+
+              private String readAsset(String name) {
+                  try (InputStream in = getAssets().open(name)) {
+                      ByteArrayOutputStream out = new ByteArrayOutputStream();
+                      byte[] buf = new byte[4096];
+                      int n;
+                      while ((n = in.read(buf)) > 0) out.write(buf, 0, n);
+                      return out.toString("UTF-8");
+                  } catch (Exception ex) {
+                      return "";
+                  }
+              }
+
               private void setCursorMode(boolean on) {
                   releasePress(MotionEvent.ACTION_CANCEL);
                   stopMoving();
                   if (on == cursorMode) return;
                   cursorMode = on;
-                  cursor.setVisibility(on && fullscreenView == null ? View.VISIBLE : View.GONE);
+                  cursor.setVisibility(View.INVISIBLE);
                   if (on) wake();
                   if (web != null) web.requestFocus();
                   toast(on ? "Pointer mode" : "Arrow mode: left / right changes photo");
@@ -711,8 +960,8 @@ jobs:
                   WebChromeClient.CustomViewCallback callback = fullscreenCallback;
                   fullscreenCallback = null;
                   if (callback != null) callback.onCustomViewHidden();
-                  cursor.setVisibility(cursorMode ? View.VISIBLE : View.GONE);
                   wake();
+                  if (web != null) updateCapButton(web.getUrl());
                   if (web != null) web.requestFocus();
               }
 
@@ -737,11 +986,10 @@ jobs:
               @Override
               protected void onResume() {
                   super.onResume();
-                  getWindow().getDecorView().setSystemUiVisibility(
-                      View.SYSTEM_UI_FLAG_FULLSCREEN
-                      | View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
-                      | View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY);
-                  if (web != null) web.onResume();
+                  if (web != null) {
+                      web.onResume();
+                      web.resumeTimers();
+                  }
               }
 
               @Override
@@ -780,8 +1028,8 @@ jobs:
             echo "KEY_ALIAS=$KS_ALIAS" >> "$GITHUB_ENV"
             echo "KEY_PASSWORD=${KS_KEYPASS:-$KS_PASS}" >> "$GITHUB_ENV"
           else
-            echo "::warning::No KEYSTORE_BASE64 secret. Using a throwaway key: uninstall the old app before installing this APK."
-            keytool -genkeypair -keystore "$KS" -storepass android -keypass android \
+            echo "::warning::No KEYSTORE_BASE64 secret set. Using a throwaway key: this APK cannot be installed over a previous build signed with a different key (uninstall first)."
+            keytool -genkeypair -v -keystore "$KS" -storepass android -keypass android \
               -alias key -keyalg RSA -keysize 2048 -validity 10000 \
               -dname "CN=Photos, O=Local, C=US"
             echo "KEYSTORE_PASSWORD=android" >> "$GITHUB_ENV"
@@ -797,16 +1045,16 @@ jobs:
         run: |
           mkdir -p dist
           cp _android/app/build/outputs/apk/release/app-release.apk dist/Photos.apk
+          ls -l dist
 
       - name: Upload APK artifact
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@v4
         with:
           name: Photos-apk
           path: dist/Photos.apk
-          if-no-files-found: error
 
       - name: Publish GitHub release (tags only)
         if: startsWith(github.ref, 'refs/tags/v')
-        uses: softprops/action-gh-release@v3
+        uses: softprops/action-gh-release@v2
         with:
           files: dist/Photos.apk
