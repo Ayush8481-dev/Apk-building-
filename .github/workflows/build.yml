@@ -1,7 +1,7 @@
 name: Build Photos TV APK
 
 # Self-contained: no other files needed in the repo.
-# Android phone + TV app (WebView -> photos.google.com) with TV remote pointer.
+# Android phone + TV app (WebView -> photos.google.com) with TV remote highlight navigation.
 
 on:
   workflow_dispatch:
@@ -173,6 +173,254 @@ jobs:
           </vector>
           EOF
 
+          # Highlight box navigation for the TV remote
+          cat > "$P/app/src/main/assets/remote.js" <<'EOF'
+          (function () {
+            if (window.__tv) return;
+            var cur = null, box = null, path = '';
+            var SEL = 'a[href],button,input,textarea,select,[role=button],[role=tab],[role=menuitem],' +
+              '[role=menuitemradio],[role=menuitemcheckbox],[role=option],[role=link],[role=checkbox],' +
+              '[role=radio],[role=switch],[tabindex="0"]';
+
+            function viewer() { return /\/photo\/[^\/]{10,}/.test(location.pathname); }
+
+            // The part of an element that is on screen, or null
+            function area(e) {
+              var r = e.getBoundingClientRect();
+              var l = Math.max(r.left, 0), t = Math.max(r.top, 0);
+              var rt = Math.min(r.right, innerWidth), b = Math.min(r.bottom, innerHeight);
+              // Cut off whatever is scrolled out of the list that holds it
+              for (var p = e.parentElement; p && p !== document.body; p = p.parentElement) {
+                if (p.scrollHeight <= p.clientHeight + 1 && p.scrollWidth <= p.clientWidth + 1) continue;
+                if (getComputedStyle(p).overflow === 'visible') continue;
+                var c = p.getBoundingClientRect();
+                l = Math.max(l, c.left); t = Math.max(t, c.top);
+                rt = Math.min(rt, c.right); b = Math.min(b, c.bottom);
+              }
+              if (rt - l < 8 || b - t < 8) return null;
+              return { left: l, top: t, right: rt, bottom: b, x: (l + rt) / 2, y: (t + b) / 2 };
+            }
+
+            // True when the element is really on top, not hidden behind a panel or another page
+            function onTop(e, a) {
+              var pts = [[a.x, a.y], [a.left + (a.right - a.left) * 0.3, a.top + (a.bottom - a.top) * 0.7]];
+              for (var i = 0; i < pts.length; i++) {
+                var hit = document.elementFromPoint(pts[i][0], pts[i][1]);
+                if (!hit) continue;
+                if (e === hit || e.contains(hit)) return true;
+                // Photo tiles draw the picture in a neighbour of the link
+                var p = e.parentElement;
+                if (p && p !== document.body && p.contains(hit)) {
+                  var pr = p.getBoundingClientRect(), er = e.getBoundingClientRect();
+                  if (pr.width * pr.height <= er.width * er.height * 1.3) return true;
+                }
+              }
+              return false;
+            }
+
+            function popup() {
+              var list = document.querySelectorAll('[role=menu],[role=listbox],[role=dialog],[aria-modal=true]');
+              for (var i = list.length - 1; i >= 0; i--) {
+                var a = area(list[i]);
+                if (a && getComputedStyle(list[i]).visibility !== 'hidden' && onTop(list[i], a)) return list[i];
+              }
+              return null;
+            }
+
+            function items() {
+              var scope = popup() || document, out = [];
+              var all = scope.querySelectorAll(SEL);
+              for (var i = 0; i < all.length; i++) {
+                var e = all[i], a = area(e);
+                if (!a || e.disabled || e.getAttribute('aria-hidden') === 'true') continue;
+                var r = e.getBoundingClientRect();
+                if (r.width * r.height > innerWidth * innerHeight * 0.5) continue;
+                // In the photo viewer, left and right already change photos
+                var js = e.getAttribute('jsname');
+                if (viewer() && (js === 'ttdpI' || js === 'OCpkoe')) continue;
+                var s = getComputedStyle(e);
+                if (s.visibility === 'hidden' || !onTop(e, a)) continue;
+                out.push({ e: e, a: a });
+              }
+              // Drop the small select circle on a photo: long press OK uses it
+              return out.filter(function (c) {
+                if (c.e.getAttribute('role') !== 'checkbox') return true;
+                return !out.some(function (o) {
+                  return o.e.tagName === 'A' && c.a.x > o.a.left && c.a.x < o.a.right &&
+                    c.a.y > o.a.top && c.a.y < o.a.bottom;
+                });
+              });
+            }
+
+            function draw() {
+              requestAnimationFrame(draw);
+              if (!box) return;
+              var a = cur && cur.isConnected && path === location.pathname ? area(cur) : null;
+              if (!a) { box.style.display = 'none'; return; }
+              var s = box.style;
+              s.display = 'block';
+              s.left = a.left + 'px';
+              s.top = a.top + 'px';
+              s.width = (a.right - a.left) + 'px';
+              s.height = (a.bottom - a.top) + 'px';
+            }
+
+            function focus(e) {
+              cur = e;
+              path = location.pathname;
+              if (!box) {
+                box = document.createElement('div');
+                var s = box.style;
+                s.position = 'fixed';
+                s.pointerEvents = 'none';
+                s.zIndex = '2147483647';
+                s.boxSizing = 'border-box';
+                s.border = '3px solid #4da3ff';
+                s.borderRadius = '6px';
+                s.boxShadow = '0 0 0 2px #000, 0 0 12px #4da3ff';
+                s.display = 'none';
+                document.documentElement.appendChild(box);
+                requestAnimationFrame(draw);
+              }
+              if (e.scrollIntoView) e.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+            }
+
+            function clear() {
+              cur = null;
+              if (box) box.style.display = 'none';
+              // Leave text boxes alone so search suggestions stay open
+              var f = document.activeElement;
+              if (f && f.blur && !/^(INPUT|TEXTAREA)$/.test(f.tagName)) f.blur();
+            }
+
+            function valid() {
+              if (path !== location.pathname) cur = null;
+              return cur && cur.isConnected && area(cur);
+            }
+
+            function first(list) {
+              var photos = list.filter(function (c) {
+                return c.e.tagName === 'A' && /\/(photo|search|album)\//.test(c.e.getAttribute('href') || '') &&
+                  c.a.right - c.a.left > 60 && c.a.bottom - c.a.top > 60;
+              });
+              var pool = photos.length ? photos : list;
+              pool.sort(function (p, q) { return (p.a.top - q.a.top) || (p.a.left - q.a.left); });
+              return pool[0];
+            }
+
+            function best(dir, from, list) {
+              var found = null, score = 1e9;
+              list.forEach(function (c) {
+                if (c.e === cur) return;
+                var a = c.a, main, side, off;
+                if (dir === 'left' || dir === 'right') {
+                  if (dir === 'right' ? a.x <= from.right - 2 : a.x >= from.left + 2) return;
+                  main = dir === 'right' ? a.left - from.right : from.left - a.right;
+                  side = Math.max(0, a.top - from.bottom, from.top - a.bottom);
+                  off = Math.abs(a.y - from.y);
+                } else {
+                  if (dir === 'down' ? a.y <= from.bottom - 2 : a.y >= from.top + 2) return;
+                  main = dir === 'down' ? a.top - from.bottom : from.top - a.bottom;
+                  side = Math.max(0, a.left - from.right, from.left - a.right);
+                  off = Math.abs(a.x - from.x);
+                }
+                var value = Math.max(0, main) + side * 3 + off * 0.3;
+                if (value < score) { score = value; found = c; }
+              });
+              return found;
+            }
+
+            function scrollable(e) {
+              for (; e && e !== document.body; e = e.parentElement) {
+                if (e.scrollHeight > e.clientHeight + 20 &&
+                    /auto|scroll/.test(getComputedStyle(e).overflowY)) return e;
+              }
+              return null;
+            }
+
+            function biggestScroller() {
+              var found = null, size = 0;
+              var all = document.querySelectorAll('div,main,c-wiz');
+              for (var i = 0; i < all.length; i++) {
+                var e = all[i];
+                if (e.scrollHeight <= e.clientHeight + 20) continue;
+                var a = area(e);
+                if (!a || !/auto|scroll/.test(getComputedStyle(e).overflowY) || !onTop(e, a)) continue;
+                var n = (a.right - a.left) * (a.bottom - a.top);
+                if (n > size) { size = n; found = e; }
+              }
+              return found || document.scrollingElement;
+            }
+
+            function scrollByPart(el, sign, part) {
+              if (!el) return false;
+              var before = el.scrollTop;
+              el.scrollTop += sign * el.clientHeight * part;
+              return el.scrollTop !== before;
+            }
+
+            function at(a) { return Math.round(a.x) + ',' + Math.round(a.y) + ',' + innerWidth; }
+
+            window.__tv = {
+              move: function (dir) {
+                var from = valid();
+                if (!from) {
+                  clear();
+                  if (viewer() && (dir === 'left' || dir === 'right')) return 'key';
+                  var list = items();
+                  var start = viewer() ? list.sort(function (p, q) {
+                    return (p.a.top - q.a.top) || (p.a.left - q.a.left);
+                  })[0] : first(list);
+                  if (start) focus(start.e);
+                  return '';
+                }
+                var next = best(dir, from, items());
+                if (dir === 'up' || dir === 'down') {
+                  // Scroll a list to its end before jumping out of it
+                  var own = scrollable(cur);
+                  var sc = own || (next ? null : biggestScroller());
+                  var view = sc && area(sc);
+                  if (sc && (!next || !sc.contains(next.e)) &&
+                      scrollByPart(sc, dir === 'down' ? 1 : -1, 0.6)) {
+                    var edge = view ? (dir === 'down' ? view.top : view.bottom) : (dir === 'down' ? 0 : innerHeight);
+                    var moved = (sc.contains(cur) && area(cur)) || { left: from.left, right: from.right,
+                      x: from.x, top: edge, bottom: edge, y: edge };
+                    next = best(dir, moved, items().filter(function (c) { return sc.contains(c.e); }));
+                  } else if (!next && viewer() && dir === 'down') {
+                    clear(); // back to the photo
+                  }
+                }
+                if (next) focus(next.e);
+                return '';
+              },
+              point: function () {
+                var a = valid();
+                if (a) return at(a);
+                if (viewer()) return at({ x: innerWidth / 2, y: innerHeight / 2 });
+                this.move('down');
+                return '';
+              },
+              select: function () {
+                var a = valid();
+                if (!a) return '';
+                var boxes = document.querySelectorAll('[role=checkbox]');
+                for (var i = 0; i < boxes.length; i++) {
+                  var b = area(boxes[i]);
+                  if (b && b.x > a.left && b.x < a.right && b.y > a.top && b.y < a.bottom) return 'tap:' + at(b);
+                }
+                return 'hold:' + at(a);
+              },
+              page: function (sign) {
+                scrollByPart(biggestScroller(), sign, 0.85);
+                cur = null;
+                return '';
+              },
+              popup: function () { return popup() ? '1' : ''; },
+              clear: function () { clear(); return ''; }
+            };
+          })();
+          EOF
+
           # Reads only the page layout (buttons, links, positions) when you press CAP
           cat > "$P/app/src/main/assets/capture.js" <<'EOF'
           (function () {
@@ -213,6 +461,8 @@ jobs:
               var content = e.querySelector('img,[style*="background-image"]') ||
                 href.indexOf('ID') >= 0 || /checkbox|option|gridcell|listitem/.test(role);
               var control = tag === 'button' || /^(button|tab|menuitem)$/.test(role) || (tag === 'a' && href);
+              if (tag === 'div' && !/^(View|Expand|Close|Add|Change)/.test(e.getAttribute('aria-label') || ''))
+                content = true;
               var label = content ? '<item>' : control ?
                 clean(e.getAttribute('aria-label') || e.textContent) : '';
               out.push([tag, role && 'role=' + role,
@@ -237,47 +487,6 @@ jobs:
           })();
           EOF
 
-          cat > "$J/CursorView.java" <<'EOF'
-          package com.local.ytadblock.tv;
-
-          import android.content.Context;
-          import android.graphics.Canvas;
-          import android.graphics.Color;
-          import android.graphics.Paint;
-          import android.graphics.Path;
-          import android.view.View;
-
-          /** On-screen pointer. Its tip is the top-left corner of the view. */
-          public class CursorView extends View {
-              private final Paint fill = new Paint(Paint.ANTI_ALIAS_FLAG);
-              private final Paint line = new Paint(Paint.ANTI_ALIAS_FLAG);
-              private final Path arrow = new Path();
-
-              public CursorView(Context context) {
-                  super(context);
-                  float d = 1.3f * getResources().getDisplayMetrics().density;
-                  fill.setColor(Color.WHITE);
-                  line.setColor(Color.BLACK);
-                  line.setStyle(Paint.Style.STROKE);
-                  line.setStrokeWidth(2 * d);
-                  arrow.moveTo(d, d);
-                  arrow.lineTo(d, 22 * d);
-                  arrow.lineTo(7 * d, 17 * d);
-                  arrow.lineTo(11 * d, 26 * d);
-                  arrow.lineTo(15 * d, 24 * d);
-                  arrow.lineTo(11 * d, 16 * d);
-                  arrow.lineTo(18 * d, 16 * d);
-                  arrow.close();
-              }
-
-              @Override
-              protected void onDraw(Canvas canvas) {
-                  canvas.drawPath(arrow, fill);
-                  canvas.drawPath(arrow, line);
-              }
-          }
-          EOF
-
           cat > "$J/MainActivity.java" <<'EOF'
           package com.local.ytadblock.tv;
 
@@ -288,6 +497,7 @@ jobs:
           import android.content.ContentValues;
           import android.content.Intent;
           import android.content.SharedPreferences;
+          import android.content.pm.PackageManager;
           import android.graphics.Color;
           import android.net.Uri;
           import android.os.Build;
@@ -297,7 +507,6 @@ jobs:
           import android.provider.MediaStore;
           import android.util.Log;
           import android.view.Gravity;
-          import android.view.Choreographer;
           import android.view.InputDevice;
           import android.view.KeyEvent;
           import android.view.MotionEvent;
@@ -305,6 +514,7 @@ jobs:
           import android.view.WindowManager;
           import android.webkit.CookieManager;
           import android.webkit.RenderProcessGoneDetail;
+          import android.webkit.ValueCallback;
           import android.webkit.WebChromeClient;
           import android.webkit.WebResourceError;
           import android.webkit.WebResourceRequest;
@@ -324,74 +534,47 @@ jobs:
           import java.io.OutputStream;
           import java.util.ArrayList;
 
-          public class MainActivity extends Activity implements Choreographer.FrameCallback {
+          /** The remote moves a highlight box over the page. There is no mouse pointer. */
+          public class MainActivity extends Activity {
               private static final String START_URL = "https://photos.google.com/login";
               private static final String PHOTOS_URL = "https://photos.google.com/";
               private static final String TV_UA =
                   "Mozilla/5.0 (SMART-TV; LINUX; Tizen 6.5) AppleWebKit/537.36 (KHTML, like Gecko) "
                   + "85.0.4183.93/6.5 TV Safari/537.36";
-              private static final int HIDE_AFTER_MS = 6000;
-              private static final float[] SPEEDS = { 0.6f, 1f, 1.5f };
-              private static final String[] SPEED_NAMES = { "slow", "normal", "fast" };
 
               private FrameLayout root;
               private WebView web;
-              private CursorView cursor;
               private View fullscreenView;
               private WebChromeClient.CustomViewCallback fullscreenCallback;
               private SharedPreferences prefs;
               private Toast lastToast;
-              private TextView capButton;
+              private FrameLayout pad;          // on-screen remote, phones only
+              private TextView padShow;
               private final ArrayList<String> captures = new ArrayList<>();
-              private boolean usingRemote, pressingCap;
 
-              private float x = -1, y = -1, density;
-              private boolean cursorMode = true;
-              private boolean inViewer;
-              private boolean pressing;
-              private long pressStart;
-
-              // Held arrow keys: left, right, up, down
-              private final boolean[] held = new boolean[4];
-              private boolean moving;
-              private long holdStart, lastFrame, lastScroll;
-              private int speed = 1;
-
-              private boolean backPressed, backLongHandled;
-              private long lastExitPress, lastRendererDeath;
-              private int rendererDeaths;
+              private String remoteJs = "";
               private String lastUrl = START_URL;
-              private final Runnable hideCursor = () -> {
-                  if (!pressing && !moving) cursor.setVisibility(View.INVISIBLE);
-              };
+              private long busyUntil, lastMove, okDownAt, lastExitPress, lastRendererDeath;
+              private int rendererDeaths;
+              private boolean okHeld, okLong, backPressed, backLongHandled;
 
               @Override
               protected void onCreate(Bundle state) {
                   super.onCreate(state);
                   prefs = getSharedPreferences("app", MODE_PRIVATE);
                   installCrashRecorder();
-
+                  remoteJs = readAsset("remote.js");
                   getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
-                  density = getResources().getDisplayMetrics().density;
-                  speed = Math.max(0, Math.min(prefs.getInt("speed", 1), SPEEDS.length - 1));
 
                   root = new FrameLayout(this);
-                  cursor = new CursorView(this);
-                  int size = (int) (36 * density);
-                  root.addView(cursor, new FrameLayout.LayoutParams(size, size));
-                  cursor.setVisibility(View.INVISIBLE); // phones never see it
-                  addCapButton();
-                  cursor.bringToFront();
                   setContentView(root);
-
                   if (state != null) lastUrl = state.getString("url", START_URL);
                   startWeb(lastUrl);
 
-                  root.post(() -> {
-                      x = root.getWidth() / 2f;
-                      y = root.getHeight() / 2f;
-                      placeCursor();
-                  });
+                  // TVs have no touchscreen, so they never get the on-screen remote
+                  if (getPackageManager().hasSystemFeature(PackageManager.FEATURE_TOUCHSCREEN)) {
+                      addPad();
+                  }
 
                   String crash = prefs.getString("crash", null);
                   if (crash != null) {
@@ -402,7 +585,7 @@ jobs:
                           .setPositiveButton("OK", null)
                           .show();
                   } else {
-                      toast("TV remote: arrows move pointer, hold BACK for menu.");
+                      toast("Arrows move, OK opens, hold OK selects, hold BACK for menu.");
                   }
               }
 
@@ -462,13 +645,7 @@ jobs:
                       @Override
                       public void doUpdateVisitedHistory(WebView v, String newUrl, boolean isReload) {
                           lastUrl = newUrl;
-                          updateCapButton(newUrl);
-                          // Single photo open: arrows go to the page. Back in the grid: pointer.
-                          boolean viewer = newUrl.startsWith(PHOTOS_URL) && newUrl.contains("/photo/");
-                          if (viewer != inViewer) {
-                              inViewer = viewer;
-                              setCursorMode(!viewer);
-                          }
+                          busyUntil = 0;
                       }
 
                       @Override
@@ -490,12 +667,10 @@ jobs:
                               callback.onCustomViewHidden();
                               return;
                           }
-                          stopMoving();
                           fullscreenView = view;
                           fullscreenCallback = callback;
                           root.addView(view, new FrameLayout.LayoutParams(-1, -1));
-                          capButton.setVisibility(View.GONE);
-                          cursor.setVisibility(View.GONE);
+                          if (pad != null) pad.bringToFront();
                       }
 
                       @Override
@@ -509,8 +684,6 @@ jobs:
               }
 
               private void restartWeb(boolean crashed) {
-                  stopMoving();
-                  releasePress(MotionEvent.ACTION_CANCEL);
                   if (fullscreenView != null) {
                       root.removeView(fullscreenView);
                       fullscreenView = null;
@@ -531,12 +704,13 @@ jobs:
                   toast(crashed ? "Page crashed. Reloading." : "TV ran low on memory. Reloading.");
                   // A second failure goes to the home page, in case one heavy page causes it
                   final String url = rendererDeaths > 1 ? START_URL : lastUrl;
-                  inViewer = false;
-                  setCursorMode(true);
+                  busyUntil = 0;
                   root.postDelayed(() -> {
                       if (!isDestroyed() && !isFinishing() && web == null) startWeb(url);
                   }, 500);
               }
+
+              // ---- Remote keys ----
 
               @Override
               public boolean dispatchKeyEvent(KeyEvent e) {
@@ -552,163 +726,43 @@ jobs:
                   if (fullscreenView != null) return super.dispatchKeyEvent(e);
                   // Phone keyboards send their keys untouched
                   if ((e.getFlags() & KeyEvent.FLAG_SOFT_KEYBOARD) != 0) return super.dispatchKeyEvent(e);
-                  if ((code >= KeyEvent.KEYCODE_DPAD_UP && code <= KeyEvent.KEYCODE_DPAD_CENTER)
-                          || code == KeyEvent.KEYCODE_BUTTON_A) {
-                      usingRemote = true;
-                  }
 
+                  String dir = null;
                   switch (code) {
+                      case KeyEvent.KEYCODE_DPAD_LEFT: dir = "left"; break;
+                      case KeyEvent.KEYCODE_DPAD_RIGHT: dir = "right"; break;
+                      case KeyEvent.KEYCODE_DPAD_UP: dir = "up"; break;
+                      case KeyEvent.KEYCODE_DPAD_DOWN: dir = "down"; break;
+                      case KeyEvent.KEYCODE_DPAD_CENTER:
+                      case KeyEvent.KEYCODE_ENTER:
+                      case KeyEvent.KEYCODE_NUMPAD_ENTER:
+                      case KeyEvent.KEYCODE_BUTTON_A:
+                          handleOk(e);
+                          return true;
                       case KeyEvent.KEYCODE_MENU:
                           if (first) showMenu();
                           return true;
-                      case KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE:
-                          if (first) setCursorMode(!cursorMode);
-                          return true;
                       case KeyEvent.KEYCODE_MEDIA_REWIND:
                       case KeyEvent.KEYCODE_MEDIA_PREVIOUS:
-                          sendKey(e, KeyEvent.KEYCODE_DPAD_LEFT);
+                          if (first) pressKey(KeyEvent.KEYCODE_DPAD_LEFT);
                           return true;
                       case KeyEvent.KEYCODE_MEDIA_FAST_FORWARD:
                       case KeyEvent.KEYCODE_MEDIA_NEXT:
-                          sendKey(e, KeyEvent.KEYCODE_DPAD_RIGHT);
+                          if (first) pressKey(KeyEvent.KEYCODE_DPAD_RIGHT);
                           return true;
                       case KeyEvent.KEYCODE_CHANNEL_UP:
                       case KeyEvent.KEYCODE_PAGE_UP:
-                          if (down) scroll(3f);
+                          if (first) tv("page(-1)", r -> { });
                           return true;
                       case KeyEvent.KEYCODE_CHANNEL_DOWN:
                       case KeyEvent.KEYCODE_PAGE_DOWN:
-                          if (down) scroll(-3f);
+                          if (first) tv("page(1)", r -> { });
                           return true;
                       default:
-                          break;
+                          return super.dispatchKeyEvent(e);
                   }
-
-                  boolean ok = code == KeyEvent.KEYCODE_DPAD_CENTER
-                      || code == KeyEvent.KEYCODE_ENTER
-                      || code == KeyEvent.KEYCODE_NUMPAD_ENTER
-                      || code == KeyEvent.KEYCODE_BUTTON_A;
-
-                  if (!cursorMode) {
-                      if (ok) {
-                          sendKey(e, KeyEvent.KEYCODE_ENTER);
-                          return true;
-                      }
-                      return super.dispatchKeyEvent(e);
-                  }
-
-                  if (ok) {
-                      if (first && !pressing) {
-                          stopMoving();
-                          if (wake()) return true; // first press only shows the hidden pointer
-                          pressing = true;
-                          cursor.setScaleX(0.8f);
-                          cursor.setScaleY(0.8f);
-                          pressStart = SystemClock.uptimeMillis();
-                          pressingCap = overCapButton();
-                          if (!pressingCap) touch(MotionEvent.ACTION_DOWN);
-                      } else if (!down && pressing) {
-                          releasePress(MotionEvent.ACTION_UP);
-                          wake();
-                      }
-                      return true;
-                  }
-
-                  int dir;
-                  switch (code) {
-                      case KeyEvent.KEYCODE_DPAD_LEFT: dir = 0; break;
-                      case KeyEvent.KEYCODE_DPAD_RIGHT: dir = 1; break;
-                      case KeyEvent.KEYCODE_DPAD_UP: dir = 2; break;
-                      case KeyEvent.KEYCODE_DPAD_DOWN: dir = 3; break;
-                      default: return super.dispatchKeyEvent(e);
-                  }
-                  if (first && !pressing) {
-                      held[dir] = true;
-                      wake();
-                      // A short tap moves a small, exact step
-                      move(dir == 0 ? -1 : dir == 1 ? 1 : 0, dir == 2 ? -1 : dir == 3 ? 1 : 0, 10 * density);
-                      if (!moving) {
-                          moving = true;
-                          holdStart = SystemClock.uptimeMillis();
-                          lastFrame = 0;
-                          Choreographer.getInstance().postFrameCallback(this);
-                      }
-                  } else if (!down) {
-                      held[dir] = false;
-                      wake(); // restart the auto-hide timer
-                  }
+                  if (down) moveHighlight(dir);
                   return true;
-              }
-
-              /** Smooth pointer movement while an arrow is held. It speeds up over time. */
-              @Override
-              public void doFrame(long nanos) {
-                  int dx = (held[1] ? 1 : 0) - (held[0] ? 1 : 0);
-                  int dy = (held[3] ? 1 : 0) - (held[2] ? 1 : 0);
-                  if (web == null || (!held[0] && !held[1] && !held[2] && !held[3])) {
-                      moving = false;
-                      return;
-                  }
-                  float seconds = lastFrame == 0 ? 0 : Math.min((nanos - lastFrame) / 1e9f, 0.05f);
-                  lastFrame = nanos;
-                  long time = SystemClock.uptimeMillis() - holdStart;
-                  if (time > 150) {
-                      float dpPerSecond = (220 + Math.min(time - 150, 1200) * 0.7f) * SPEEDS[speed];
-                      move(dx, dy, dpPerSecond * density * seconds);
-                  }
-                  Choreographer.getInstance().postFrameCallback(this);
-              }
-
-              private void stopMoving() {
-                  for (int i = 0; i < held.length; i++) held[i] = false;
-                  moving = false;
-                  Choreographer.getInstance().removeFrameCallback(this);
-              }
-
-              private void move(int dx, int dy, float step) {
-                  if (web == null) return;
-                  float maxX = web.getWidth() - 2;
-                  float maxY = web.getHeight() - 2;
-                  float nx = x + dx * step;
-                  float ny = y + dy * step;
-                  x = Math.max(1, Math.min(nx, maxX));
-                  y = Math.max(1, Math.min(ny, maxY));
-                  placeCursor();
-                  hover();
-
-                  // Pushing into the top or bottom edge scrolls; holding longer scrolls faster
-                  float edge = 16 * density;
-                  boolean up = dy < 0 && ny < edge;
-                  boolean down = dy > 0 && ny > maxY - edge;
-                  long now = SystemClock.uptimeMillis();
-                  if ((up || down) && now - lastScroll > 80) {
-                      lastScroll = now;
-                      float amount = moving && now - holdStart > 1500 ? 2f : 1f;
-                      scroll(up ? amount : -amount);
-                  }
-              }
-
-              /** Shows the pointer and restarts its timer. Returns true if it was hidden. */
-              private boolean wake() {
-                  cursor.removeCallbacks(hideCursor);
-                  if (!usingRemote || !cursorMode || fullscreenView != null) return false;
-                  boolean wasHidden = cursor.getVisibility() != View.VISIBLE;
-                  cursor.setVisibility(View.VISIBLE);
-                  cursor.postDelayed(hideCursor, HIDE_AFTER_MS);
-                  return wasHidden;
-              }
-
-              private void releasePress(int action) {
-                  if (!pressing) return;
-                  pressing = false;
-                  cursor.setScaleX(1f);
-                  cursor.setScaleY(1f);
-                  if (!pressingCap) {
-                      touch(action);
-                  } else if (action == MotionEvent.ACTION_UP) {
-                      capture();
-                  }
-                  pressingCap = false;
               }
 
               private void handleBack(KeyEvent e) {
@@ -716,91 +770,216 @@ jobs:
                       if (e.getRepeatCount() == 0) {
                           backPressed = true;
                           backLongHandled = false;
-                      } else if (!backLongHandled && fullscreenView == null
-                              && e.getEventTime() - e.getDownTime() >= 600) {
+                      } else if (!backLongHandled && e.getEventTime() - e.getDownTime() >= 600) {
                           backLongHandled = true;
                           showMenu();
                       }
                       return;
                   }
-                  // Ignore a release whose press went to the keyboard or a menu
-                  if (!backPressed) return;
+                  if (!backPressed) return; // the press went to the keyboard or a menu
                   backPressed = false;
                   if (backLongHandled || e.isCanceled()) return;
-
                   if (fullscreenView != null) {
                       exitFullscreen();
-                  } else if (web.canGoBack()) {
-                      web.goBack();
-                  } else if (SystemClock.uptimeMillis() - lastExitPress < 2000) {
-                      finish();
-                  } else {
-                      lastExitPress = SystemClock.uptimeMillis();
-                      toast("Press BACK again to exit");
+                      return;
+                  }
+                  // BACK closes an open popup first
+                  tv("popup()", result -> {
+                      if (web == null) return;
+                      if ("\"1\"".equals(result)) {
+                          pressKey(KeyEvent.KEYCODE_ESCAPE);
+                      } else if (web.canGoBack()) {
+                          web.goBack();
+                      } else if (SystemClock.uptimeMillis() - lastExitPress < 2000) {
+                          finish();
+                      } else {
+                          lastExitPress = SystemClock.uptimeMillis();
+                          toast("Press BACK again to exit");
+                      }
+                  });
+              }
+
+              private void tv(String call, ValueCallback<String> done) {
+                  if (web != null) web.evaluateJavascript(remoteJs + "\n__tv." + call, done);
+              }
+
+              private void moveHighlight(String dir) {
+                  long now = SystemClock.uptimeMillis();
+                  // Skip repeats while the page is still busy, so moves never queue up
+                  if (now < busyUntil || now - lastMove < 120) return;
+                  lastMove = now;
+                  busyUntil = now + 600;
+                  tv("move('" + dir + "')", result -> {
+                      busyUntil = 0;
+                      if (web == null || !"\"key\"".equals(result)) return;
+                      // Single photo: the page's own arrow keys change the photo
+                      pressKey(dir.equals("left")
+                          ? KeyEvent.KEYCODE_DPAD_LEFT : KeyEvent.KEYCODE_DPAD_RIGHT);
+                  });
+              }
+
+              private void handleOk(KeyEvent e) {
+                  if (e.getAction() == KeyEvent.ACTION_DOWN) {
+                      if (e.getRepeatCount() == 0) {
+                          okHeld = true;
+                          okLong = false;
+                          okDownAt = e.getEventTime();
+                      } else if (okHeld && !okLong && e.getEventTime() - okDownAt >= 600) {
+                          okLong = true;
+                          tv("select()", this::tapResult);
+                      }
+                  } else if (okHeld) {
+                      okHeld = false;
+                      if (!okLong) tv("point()", this::tapResult);
                   }
               }
 
+              /** The page answers "x,y,pageWidth"; tap there like a finger. */
+              private void tapResult(String result) {
+                  if (web == null || result == null) return;
+                  String text = result.replace("\"", "");
+                  boolean hold = text.startsWith("hold:");
+                  String[] parts = text.substring(text.indexOf(':') + 1).split(",");
+                  if (parts.length != 3) return;
+                  float px, py;
+                  try {
+                      float scale = web.getWidth() / Float.parseFloat(parts[2]);
+                      px = Float.parseFloat(parts[0]) * scale;
+                      py = Float.parseFloat(parts[1]) * scale;
+                  } catch (NumberFormatException ex) {
+                      return;
+                  }
+                  long start = SystemClock.uptimeMillis();
+                  WebView target = web;
+                  touchAt(MotionEvent.ACTION_DOWN, px, py, start);
+                  root.postDelayed(() -> {
+                      if (web == target) touchAt(MotionEvent.ACTION_UP, px, py, start);
+                  }, hold ? 700 : 60);
+              }
+
+              private void touchAt(int action, float px, float py, long start) {
+                  MotionEvent ev = MotionEvent.obtain(start, SystemClock.uptimeMillis(), action, px, py, 0);
+                  ev.setSource(InputDevice.SOURCE_TOUCHSCREEN);
+                  web.dispatchTouchEvent(ev);
+                  ev.recycle();
+              }
+
+              private void pressKey(int code) {
+                  web.requestFocus();
+                  web.dispatchKeyEvent(new KeyEvent(KeyEvent.ACTION_DOWN, code));
+                  web.dispatchKeyEvent(new KeyEvent(KeyEvent.ACTION_UP, code));
+              }
+
+              // ---- On-screen remote for testing on a phone ----
+
+              private int dp(int value) {
+                  return (int) (value * getResources().getDisplayMetrics().density);
+              }
+
+              private TextView padButton(String label) {
+                  TextView b = new TextView(this);
+                  b.setText(label);
+                  b.setTextSize(16);
+                  b.setTextColor(Color.WHITE);
+                  b.setBackgroundColor(0x99000000);
+                  b.setGravity(Gravity.CENTER);
+                  return b;
+              }
+
+              private void place(View v, int column, int row) {
+                  FrameLayout.LayoutParams p = new FrameLayout.LayoutParams(dp(50), dp(50));
+                  p.leftMargin = dp(52) * column;
+                  p.topMargin = dp(52) * row;
+                  pad.addView(v, p);
+              }
+
+              /** A button that behaves like a real remote key, including holding it. */
+              private TextView keyButton(String label, final int code) {
+                  final TextView b = padButton(label);
+                  final long[] downTime = new long[1];
+                  final int[] repeat = new int[1];
+                  final Runnable repeater = new Runnable() {
+                      @Override
+                      public void run() {
+                          dispatchKeyEvent(new KeyEvent(downTime[0], SystemClock.uptimeMillis(),
+                              KeyEvent.ACTION_DOWN, code, ++repeat[0]));
+                          b.postDelayed(this, 150);
+                      }
+                  };
+                  b.setOnTouchListener((v, event) -> {
+                      int action = event.getActionMasked();
+                      if (action == MotionEvent.ACTION_DOWN) {
+                          downTime[0] = SystemClock.uptimeMillis();
+                          repeat[0] = 0;
+                          b.setBackgroundColor(0xCC4DA3FF);
+                          dispatchKeyEvent(new KeyEvent(downTime[0], downTime[0],
+                              KeyEvent.ACTION_DOWN, code, 0));
+                          b.postDelayed(repeater, 400);
+                      } else if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
+                          b.removeCallbacks(repeater);
+                          b.setBackgroundColor(0x99000000);
+                          dispatchKeyEvent(new KeyEvent(downTime[0], SystemClock.uptimeMillis(),
+                              KeyEvent.ACTION_UP, code, 0));
+                      }
+                      return true;
+                  });
+                  return b;
+              }
+
+              private void addPad() {
+                  pad = new FrameLayout(this);
+                  place(keyButton("BACK", KeyEvent.KEYCODE_BACK), 0, 0);
+                  place(keyButton("\u25B2", KeyEvent.KEYCODE_DPAD_UP), 1, 0);
+                  place(keyButton("MENU", KeyEvent.KEYCODE_MENU), 2, 0);
+                  place(keyButton("\u25C0", KeyEvent.KEYCODE_DPAD_LEFT), 0, 1);
+                  place(keyButton("OK", KeyEvent.KEYCODE_DPAD_CENTER), 1, 1);
+                  place(keyButton("\u25B6", KeyEvent.KEYCODE_DPAD_RIGHT), 2, 1);
+                  TextView capture = padButton("CAP");
+                  capture.setOnClickListener(v -> capture());
+                  place(capture, 0, 2);
+                  place(keyButton("\u25BC", KeyEvent.KEYCODE_DPAD_DOWN), 1, 2);
+                  TextView hide = padButton("HIDE");
+                  hide.setOnClickListener(v -> showPad(false));
+                  place(hide, 2, 2);
+
+                  FrameLayout.LayoutParams p = new FrameLayout.LayoutParams(
+                      dp(154), dp(154), Gravity.BOTTOM | Gravity.RIGHT);
+                  p.setMargins(0, 0, dp(8), dp(8));
+                  root.addView(pad, p);
+
+                  padShow = padButton("PAD");
+                  padShow.setOnClickListener(v -> showPad(true));
+                  FrameLayout.LayoutParams q = new FrameLayout.LayoutParams(
+                      dp(50), dp(50), Gravity.BOTTOM | Gravity.RIGHT);
+                  q.setMargins(0, 0, dp(8), dp(8));
+                  root.addView(padShow, q);
+                  showPad(true);
+              }
+
+              private void showPad(boolean show) {
+                  pad.setVisibility(show ? View.VISIBLE : View.GONE);
+                  padShow.setVisibility(show ? View.GONE : View.VISIBLE);
+              }
+
+              // ---- Menu, capture and lifecycle ----
+
               private void showMenu() {
-                  stopMoving();
                   String[] items = {
-                      "Home",
-                      "Reload",
-                      cursorMode ? "Use arrow mode" : "Use pointer mode",
-                      "Pointer speed: " + SPEED_NAMES[speed] + " (change)",
-                      "Capture this page (text)",
-                      "Share or save captures",
-                      "Exit"
+                      "Home", "Reload", "Capture this page (text)", "Share or save captures", "Exit"
                   };
                   new AlertDialog.Builder(this)
                       .setItems(items, (dialog, which) -> {
-                          if (which == 6) {
+                          if (which == 4) {
                               finish();
                               return;
                           }
                           if (web == null) return;
-                          if (which == 4) capture();
-                          if (which == 5) showCaptures();
                           if (which == 0) web.loadUrl(START_URL);
                           if (which == 1) web.reload();
-                          if (which == 2) setCursorMode(!cursorMode);
-                          if (which == 3) {
-                              speed = (speed + 1) % SPEEDS.length;
-                              prefs.edit().putInt("speed", speed).apply();
-                              toast("Pointer speed: " + SPEED_NAMES[speed]);
-                          }
+                          if (which == 2) capture();
+                          if (which == 3) showCaptures();
                       })
                       .show();
-              }
-
-              // ---- Page capture: layout text only, for improving remote control ----
-
-              private void addCapButton() {
-                  capButton = new TextView(this);
-                  capButton.setText("CAP");
-                  capButton.setTextColor(Color.WHITE);
-                  capButton.setBackgroundColor(0xB0D32F2F);
-                  capButton.setGravity(Gravity.CENTER);
-                  capButton.setVisibility(View.GONE);
-                  capButton.setOnClickListener(v -> capture());
-                  capButton.setOnLongClickListener(v -> {
-                      showMenu();
-                      return true;
-                  });
-                  FrameLayout.LayoutParams p = new FrameLayout.LayoutParams(
-                      (int) (56 * density), (int) (40 * density), Gravity.BOTTOM | Gravity.RIGHT);
-                  p.setMargins(0, 0, (int) (16 * density), (int) (72 * density));
-                  root.addView(capButton, p);
-              }
-
-              private void updateCapButton(String url) {
-                  boolean photos = url != null && url.startsWith(PHOTOS_URL) && fullscreenView == null;
-                  capButton.setVisibility(photos ? View.VISIBLE : View.GONE);
-              }
-
-              private boolean overCapButton() {
-                  return capButton.getVisibility() == View.VISIBLE
-                      && x >= capButton.getLeft() && x <= capButton.getRight()
-                      && y >= capButton.getTop() && y <= capButton.getBottom();
               }
 
               private void capture() {
@@ -833,7 +1012,6 @@ jobs:
                       toast("No captures yet. Press CAP first.");
                       return;
                   }
-                  stopMoving();
                   new AlertDialog.Builder(this)
                       .setTitle("Pages captured: " + captures.size())
                       .setMessage("Open the next page and press CAP again, or send the text now.")
@@ -895,64 +1073,6 @@ jobs:
                   }
               }
 
-              private void setCursorMode(boolean on) {
-                  releasePress(MotionEvent.ACTION_CANCEL);
-                  stopMoving();
-                  if (on == cursorMode) return;
-                  cursorMode = on;
-                  cursor.setVisibility(View.INVISIBLE);
-                  if (on) wake();
-                  if (web != null) web.requestFocus();
-                  toast(on ? "Pointer mode" : "Arrow mode: left / right changes photo");
-              }
-
-              private void placeCursor() {
-                  cursor.setTranslationX(x);
-                  cursor.setTranslationY(y);
-              }
-
-              private void touch(int action) {
-                  if (web == null) return;
-                  MotionEvent ev = MotionEvent.obtain(
-                      pressStart, SystemClock.uptimeMillis(), action, x, y, 0);
-                  ev.setSource(InputDevice.SOURCE_TOUCHSCREEN);
-                  web.dispatchTouchEvent(ev);
-                  ev.recycle();
-              }
-
-              /** Mouse hover, so the desktop page shows its buttons under the pointer. */
-              private void hover() {
-                  mouse(MotionEvent.ACTION_HOVER_MOVE, 0);
-              }
-
-              /** Mouse wheel at the pointer, so inner scrolling areas also move. */
-              private void scroll(float amount) {
-                  mouse(MotionEvent.ACTION_SCROLL, amount);
-              }
-
-              private void mouse(int action, float wheel) {
-                  if (web == null) return;
-                  MotionEvent.PointerProperties p = new MotionEvent.PointerProperties();
-                  p.id = 0;
-                  p.toolType = MotionEvent.TOOL_TYPE_MOUSE;
-                  MotionEvent.PointerCoords c = new MotionEvent.PointerCoords();
-                  c.x = x;
-                  c.y = y;
-                  c.setAxisValue(MotionEvent.AXIS_VSCROLL, wheel);
-                  long now = SystemClock.uptimeMillis();
-                  MotionEvent ev = MotionEvent.obtain(now, now, action, 1,
-                      new MotionEvent.PointerProperties[] { p },
-                      new MotionEvent.PointerCoords[] { c },
-                      0, 0, 1f, 1f, 0, 0, InputDevice.SOURCE_MOUSE, 0);
-                  web.dispatchGenericMotionEvent(ev);
-                  ev.recycle();
-              }
-
-              private void sendKey(KeyEvent source, int newCode) {
-                  web.dispatchKeyEvent(new KeyEvent(source.getDownTime(), source.getEventTime(),
-                      source.getAction(), newCode, source.getRepeatCount()));
-              }
-
               private void exitFullscreen() {
                   if (fullscreenView == null) return;
                   root.removeView(fullscreenView);
@@ -960,8 +1080,6 @@ jobs:
                   WebChromeClient.CustomViewCallback callback = fullscreenCallback;
                   fullscreenCallback = null;
                   if (callback != null) callback.onCustomViewHidden();
-                  wake();
-                  if (web != null) updateCapButton(web.getUrl());
                   if (web != null) web.requestFocus();
               }
 
@@ -974,7 +1092,7 @@ jobs:
               @Override
               public void onWindowFocusChanged(boolean hasFocus) {
                   super.onWindowFocusChanged(hasFocus);
-                  if (!hasFocus) stopMoving(); // key releases can get lost behind menus
+                  if (!hasFocus) okHeld = false; // key releases can get lost behind menus
               }
 
               @Override
@@ -994,8 +1112,6 @@ jobs:
 
               @Override
               protected void onPause() {
-                  stopMoving();
-                  releasePress(MotionEvent.ACTION_CANCEL);
                   if (web != null) web.onPause();
                   CookieManager.getInstance().flush();
                   super.onPause();
@@ -1003,7 +1119,6 @@ jobs:
 
               @Override
               protected void onDestroy() {
-                  stopMoving();
                   if (web != null) {
                       root.removeView(web);
                       web.destroy();
