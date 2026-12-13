@@ -53,8 +53,8 @@ jobs:
                   applicationId "app.phototv"
                   minSdk 23
                   targetSdk 35
-                  versionCode 1
-                  versionName "1.0"
+                  versionCode 2
+                  versionName "1.1"
               }
               compileOptions {
                   sourceCompatibility JavaVersion.VERSION_17
@@ -82,7 +82,7 @@ jobs:
                       android:exported="true"
                       android:screenOrientation="landscape"
                       android:windowSoftInputMode="adjustPan"
-                      android:configChanges="keyboard|keyboardHidden|navigation|orientation|screenSize|screenLayout|smallestScreenSize|uiMode">
+                      android:configChanges="keyboard|keyboardHidden|navigation|orientation|screenSize|screenLayout|smallestScreenSize|uiMode|density|fontScale|locale|layoutDirection|touchscreen|colorMode">
                       <intent-filter>
                           <action android:name="android.intent.action.MAIN" />
                           <category android:name="android.intent.category.LEANBACK_LAUNCHER" />
@@ -157,9 +157,14 @@ jobs:
           package app.phototv;
 
           import android.app.Activity;
+          import android.app.AlertDialog;
+          import android.content.SharedPreferences;
           import android.net.Uri;
+          import android.os.Build;
           import android.os.Bundle;
           import android.os.SystemClock;
+          import android.util.Log;
+          import android.view.Choreographer;
           import android.view.InputDevice;
           import android.view.KeyEvent;
           import android.view.MotionEvent;
@@ -176,49 +181,117 @@ jobs:
           import android.widget.FrameLayout;
           import android.widget.Toast;
 
+          import java.util.regex.Matcher;
           import java.util.regex.Pattern;
 
-          public class MainActivity extends Activity {
+          public class MainActivity extends Activity implements Choreographer.FrameCallback {
               private static final String HOME_URL = "https://photos.google.com/";
-
-              // Samsung's published user agent for 2026 TVs (Tizen 10.0)
-              private static final String TIZEN_UA =
-                  "Mozilla/5.0 (SMART-TV; Linux; Tizen 10.0) AppleWebKit/537.36 "
-                  + "(KHTML, like Gecko) SamsungBrowser/9.0 Chrome/130.0.6723.116 TV Safari/537.36";
-
               private static final Pattern ALLOWED_HOST = Pattern.compile(
                   "(^|.*\\.)(google\\.[a-z]{2,3}(\\.[a-z]{2})?|googleusercontent\\.com|youtube\\.com)$");
+              private static final float[] SPEEDS = { 0.6f, 1f, 1.5f };
+              private static final String[] SPEED_NAMES = { "slow", "normal", "fast" };
 
               private FrameLayout root;
               private WebView web;
               private CursorView cursor;
               private View fullscreenView;
               private WebChromeClient.CustomViewCallback fullscreenCallback;
+              private SharedPreferences prefs;
+              private Toast lastToast;
 
-              private float x, y, density;
+              private float x = -1, y = -1, density;
               private boolean cursorMode = true;
+              private boolean inViewer;
               private boolean pressing;
               private long pressStart;
-              private boolean backPressed;
-              private boolean backLongHandled;
-              private long lastExitPress;
+
+              // Held arrow keys: left, right, up, down
+              private final boolean[] held = new boolean[4];
+              private boolean moving;
+              private long holdStart, lastFrame, lastScroll;
+              private int speed = 1;
+
+              private boolean backPressed, backLongHandled;
+              private long lastExitPress, lastRendererDeath;
+              private int rendererDeaths;
+              private String lastUrl = HOME_URL;
 
               @Override
               protected void onCreate(Bundle state) {
                   super.onCreate(state);
+                  prefs = getSharedPreferences("app", MODE_PRIVATE);
+                  installCrashRecorder();
+
                   getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
                   density = getResources().getDisplayMetrics().density;
+                  speed = Math.max(0, Math.min(prefs.getInt("speed", 1), SPEEDS.length - 1));
 
                   root = new FrameLayout(this);
-                  web = new WebView(this);
                   cursor = new CursorView(this);
-                  root.addView(web, new FrameLayout.LayoutParams(-1, -1));
                   int size = (int) (28 * density);
                   root.addView(cursor, new FrameLayout.LayoutParams(size, size));
                   setContentView(root);
 
+                  if (state != null) lastUrl = state.getString("url", HOME_URL);
+                  startWeb(lastUrl);
+
+                  root.post(() -> {
+                      x = root.getWidth() / 2f;
+                      y = root.getHeight() / 2f;
+                      placeCursor();
+                  });
+
+                  String crash = prefs.getString("crash", null);
+                  if (crash != null) {
+                      prefs.edit().remove("crash").apply();
+                      new AlertDialog.Builder(this)
+                          .setTitle("The app crashed last time. Take a photo of this:")
+                          .setMessage(crash)
+                          .setPositiveButton("OK", null)
+                          .show();
+                  } else {
+                      toast("OK = click. Hold BACK or press MENU for options.");
+                  }
+              }
+
+              private void installCrashRecorder() {
+                  Thread.UncaughtExceptionHandler old = Thread.getDefaultUncaughtExceptionHandler();
+                  if (old instanceof Recorder) old = ((Recorder) old).next;
+                  Thread.setDefaultUncaughtExceptionHandler(new Recorder(prefs, old));
+              }
+
+              private static final class Recorder implements Thread.UncaughtExceptionHandler {
+                  final SharedPreferences prefs;
+                  final Thread.UncaughtExceptionHandler next;
+
+                  Recorder(SharedPreferences prefs, Thread.UncaughtExceptionHandler next) {
+                      this.prefs = prefs;
+                      this.next = next;
+                  }
+
+                  @Override
+                  public void uncaughtException(Thread t, Throwable e) {
+                      String text = Log.getStackTraceString(e);
+                      if (text.length() > 1500) text = text.substring(0, 1500);
+                      prefs.edit().putString("crash", text).commit();
+                      if (next != null) next.uncaughtException(t, e);
+                  }
+              }
+
+              /** Desktop Chrome on Windows, with the same major version as this TV's WebView. */
+              private String windowsUserAgent() {
+                  Matcher m = Pattern.compile("Chrome/(\\d+)").matcher(WebSettings.getDefaultUserAgent(this));
+                  String major = m.find() ? m.group(1) : "130";
+                  return "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+                      + "(KHTML, like Gecko) Chrome/" + major + ".0.0.0 Safari/537.36";
+              }
+
+              private void startWeb(String url) {
+                  web = new WebView(this);
+                  root.addView(web, 0, new FrameLayout.LayoutParams(-1, -1));
+
                   WebSettings s = web.getSettings();
-                  s.setUserAgentString(TIZEN_UA);
+                  s.setUserAgentString(windowsUserAgent());
                   s.setJavaScriptEnabled(true);
                   s.setDomStorageEnabled(true);
                   s.setUseWideViewPort(true);
@@ -230,6 +303,11 @@ jobs:
                   CookieManager.getInstance().setAcceptCookie(true);
                   CookieManager.getInstance().setAcceptThirdPartyCookies(web, true);
 
+                  // Ask Android not to kill the page process first when memory is low
+                  if (Build.VERSION.SDK_INT >= 26) {
+                      web.setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_IMPORTANT, false);
+                  }
+
                   web.setWebViewClient(new WebViewClient() {
                       @Override
                       public boolean shouldOverrideUrlLoading(WebView v, WebResourceRequest r) {
@@ -240,17 +318,25 @@ jobs:
                       }
 
                       @Override
+                      public void doUpdateVisitedHistory(WebView v, String newUrl, boolean isReload) {
+                          lastUrl = newUrl;
+                          // Single photo open: arrows go to the page. Back in the grid: pointer.
+                          boolean viewer = newUrl.startsWith(HOME_URL) && newUrl.contains("/photo/");
+                          if (viewer != inViewer) {
+                              inViewer = viewer;
+                              setCursorMode(!viewer);
+                          }
+                      }
+
+                      @Override
                       public void onReceivedError(WebView v, WebResourceRequest r, WebResourceError e) {
-                          if (r.isForMainFrame()) toast("Could not load. Check the TV's internet.");
+                          if (r.isForMainFrame()) toast("Could not load. Check internet, then MENU > Reload.");
                       }
 
                       @Override
                       public boolean onRenderProcessGone(WebView v, RenderProcessGoneDetail d) {
-                          root.removeView(web);
-                          web.destroy();
-                          web = null;
-                          recreate();
-                          return true;
+                          if (v == web) restartWeb(d.didCrash());
+                          return true; // handled, so the app stays open
                       }
                   });
 
@@ -261,6 +347,7 @@ jobs:
                               callback.onCustomViewHidden();
                               return;
                           }
+                          stopMoving();
                           fullscreenView = view;
                           fullscreenCallback = callback;
                           root.addView(view, new FrameLayout.LayoutParams(-1, -1));
@@ -273,19 +360,38 @@ jobs:
                       }
                   });
 
-                  if (state == null || web.restoreState(state) == null) web.loadUrl(HOME_URL);
+                  web.loadUrl(url);
                   web.requestFocus();
+              }
 
-                  root.post(new Runnable() {
-                      @Override
-                      public void run() {
-                          x = root.getWidth() / 2f;
-                          y = root.getHeight() / 2f;
-                          placeCursor();
-                      }
-                  });
+              private void restartWeb(boolean crashed) {
+                  stopMoving();
+                  pressing = false;
+                  if (fullscreenView != null) {
+                      root.removeView(fullscreenView);
+                      fullscreenView = null;
+                      fullscreenCallback = null;
+                  }
+                  root.removeView(web);
+                  web.destroy();
+                  web = null;
 
-                  toast("OK = click.  MENU, Play/Pause or hold BACK = switch cursor / arrow mode.");
+                  long now = SystemClock.uptimeMillis();
+                  rendererDeaths = now - lastRendererDeath < 60000 ? rendererDeaths + 1 : 1;
+                  lastRendererDeath = now;
+                  if (rendererDeaths > 3) {
+                      toast("The page keeps crashing. Restart the TV or update Android System WebView.");
+                      finish();
+                      return;
+                  }
+                  toast(crashed ? "Page crashed. Reloading." : "TV ran low on memory. Reloading.");
+                  // A second failure goes to the home page, in case one heavy page causes it
+                  final String url = rendererDeaths > 1 ? HOME_URL : lastUrl;
+                  inViewer = false;
+                  setCursorMode(true);
+                  root.postDelayed(() -> {
+                      if (!isDestroyed() && !isFinishing() && web == null) startWeb(url);
+                  }, 500);
               }
 
               @Override
@@ -293,6 +399,7 @@ jobs:
                   if (web == null) return super.dispatchKeyEvent(e);
                   int code = e.getKeyCode();
                   boolean down = e.getAction() == KeyEvent.ACTION_DOWN;
+                  boolean first = down && e.getRepeatCount() == 0;
 
                   if (code == KeyEvent.KEYCODE_BACK) {
                       handleBack(e);
@@ -302,8 +409,10 @@ jobs:
 
                   switch (code) {
                       case KeyEvent.KEYCODE_MENU:
+                          if (first) showMenu();
+                          return true;
                       case KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE:
-                          if (down && e.getRepeatCount() == 0) toggleMode();
+                          if (first) setCursorMode(!cursorMode);
                           return true;
                       case KeyEvent.KEYCODE_MEDIA_REWIND:
                       case KeyEvent.KEYCODE_MEDIA_PREVIOUS:
@@ -339,7 +448,8 @@ jobs:
                   }
 
                   if (ok) {
-                      if (down && !pressing) {
+                      if (first && !pressing) {
+                          stopMoving();
                           pressing = true;
                           pressStart = SystemClock.uptimeMillis();
                           touch(MotionEvent.ACTION_DOWN);
@@ -350,21 +460,71 @@ jobs:
                       return true;
                   }
 
+                  int dir;
                   switch (code) {
-                      case KeyEvent.KEYCODE_DPAD_UP:
-                          if (down) move(0, -1, e.getRepeatCount());
-                          return true;
-                      case KeyEvent.KEYCODE_DPAD_DOWN:
-                          if (down) move(0, 1, e.getRepeatCount());
-                          return true;
-                      case KeyEvent.KEYCODE_DPAD_LEFT:
-                          if (down) move(-1, 0, e.getRepeatCount());
-                          return true;
-                      case KeyEvent.KEYCODE_DPAD_RIGHT:
-                          if (down) move(1, 0, e.getRepeatCount());
-                          return true;
-                      default:
-                          return super.dispatchKeyEvent(e);
+                      case KeyEvent.KEYCODE_DPAD_LEFT: dir = 0; break;
+                      case KeyEvent.KEYCODE_DPAD_RIGHT: dir = 1; break;
+                      case KeyEvent.KEYCODE_DPAD_UP: dir = 2; break;
+                      case KeyEvent.KEYCODE_DPAD_DOWN: dir = 3; break;
+                      default: return super.dispatchKeyEvent(e);
+                  }
+                  if (first && !pressing) {
+                      held[dir] = true;
+                      // A short tap moves a small, exact step
+                      move(dir == 0 ? -1 : dir == 1 ? 1 : 0, dir == 2 ? -1 : dir == 3 ? 1 : 0, 10 * density);
+                      if (!moving) {
+                          moving = true;
+                          holdStart = SystemClock.uptimeMillis();
+                          lastFrame = 0;
+                          Choreographer.getInstance().postFrameCallback(this);
+                      }
+                  } else if (!down) {
+                      held[dir] = false;
+                  }
+                  return true;
+              }
+
+              /** Smooth pointer movement while an arrow is held. It speeds up over time. */
+              @Override
+              public void doFrame(long nanos) {
+                  int dx = (held[1] ? 1 : 0) - (held[0] ? 1 : 0);
+                  int dy = (held[3] ? 1 : 0) - (held[2] ? 1 : 0);
+                  if (web == null || (!held[0] && !held[1] && !held[2] && !held[3])) {
+                      moving = false;
+                      return;
+                  }
+                  float seconds = lastFrame == 0 ? 0 : Math.min((nanos - lastFrame) / 1e9f, 0.05f);
+                  lastFrame = nanos;
+                  long time = SystemClock.uptimeMillis() - holdStart;
+                  if (time > 150) {
+                      float dpPerSecond = (220 + Math.min(time - 150, 1200) * 0.7f) * SPEEDS[speed];
+                      move(dx, dy, dpPerSecond * density * seconds);
+                  }
+                  Choreographer.getInstance().postFrameCallback(this);
+              }
+
+              private void stopMoving() {
+                  for (int i = 0; i < held.length; i++) held[i] = false;
+                  moving = false;
+                  Choreographer.getInstance().removeFrameCallback(this);
+              }
+
+              private void move(int dx, int dy, float step) {
+                  if (web == null) return;
+                  float maxX = web.getWidth() - 2;
+                  float maxY = web.getHeight() - 2;
+                  float nx = x + dx * step;
+                  float ny = y + dy * step;
+                  x = Math.max(1, Math.min(nx, maxX));
+                  y = Math.max(1, Math.min(ny, maxY));
+                  placeCursor();
+                  hover();
+
+                  // Pushing against the top or bottom edge scrolls, at a limited rate
+                  long now = SystemClock.uptimeMillis();
+                  if ((ny < 1 || ny > maxY) && now - lastScroll > 100) {
+                      lastScroll = now;
+                      scroll(ny < 1 ? 1f : -1f);
                   }
               }
 
@@ -373,14 +533,14 @@ jobs:
                       if (e.getRepeatCount() == 0) {
                           backPressed = true;
                           backLongHandled = false;
-                      } else if (!backLongHandled && e.getEventTime() - e.getDownTime() >= 600
-                              && fullscreenView == null) {
+                      } else if (!backLongHandled && fullscreenView == null
+                              && e.getEventTime() - e.getDownTime() >= 600) {
                           backLongHandled = true;
-                          toggleMode();
+                          showMenu();
                       }
                       return;
                   }
-                  // Ignore a release whose press went to the on-screen keyboard
+                  // Ignore a release whose press went to the keyboard or a menu
                   if (!backPressed) return;
                   backPressed = false;
                   if (backLongHandled || e.isCanceled()) return;
@@ -397,32 +557,45 @@ jobs:
                   }
               }
 
-              private void toggleMode() {
+              private void showMenu() {
+                  stopMoving();
+                  String[] items = {
+                      "Google Photos home",
+                      "Reload",
+                      cursorMode ? "Use arrow mode" : "Use pointer mode",
+                      "Pointer speed: " + SPEED_NAMES[speed] + " (change)",
+                      "Exit"
+                  };
+                  new AlertDialog.Builder(this)
+                      .setItems(items, (dialog, which) -> {
+                          if (which == 4) {
+                              finish();
+                              return;
+                          }
+                          if (web == null) return;
+                          if (which == 0) web.loadUrl(HOME_URL);
+                          if (which == 1) web.reload();
+                          if (which == 2) setCursorMode(!cursorMode);
+                          if (which == 3) {
+                              speed = (speed + 1) % SPEEDS.length;
+                              prefs.edit().putInt("speed", speed).apply();
+                              toast("Pointer speed: " + SPEED_NAMES[speed]);
+                          }
+                      })
+                      .show();
+              }
+
+              private void setCursorMode(boolean on) {
                   if (pressing) {
                       pressing = false;
                       touch(MotionEvent.ACTION_CANCEL);
                   }
-                  cursorMode = !cursorMode;
-                  cursor.setVisibility(cursorMode ? View.VISIBLE : View.GONE);
-                  web.requestFocus();
-                  toast(cursorMode ? "Cursor mode" : "Arrow mode (next / previous photo)");
-              }
-
-              private void move(int dx, int dy, int repeat) {
-                  if (pressing) return; // keep the pointer still during a click or long press
-                  float step = (12 + Math.min(repeat, 15) * 2) * density;
-                  float maxX = web.getWidth() - 2;
-                  float maxY = web.getHeight() - 2;
-                  float nx = x + dx * step;
-                  float ny = y + dy * step;
-
-                  // Pushing against the top or bottom edge scrolls the page
-                  if (ny < 0) scroll(1f);
-                  if (ny > maxY) scroll(-1f);
-
-                  x = Math.max(1, Math.min(nx, maxX));
-                  y = Math.max(1, Math.min(ny, maxY));
-                  placeCursor();
+                  stopMoving();
+                  if (on == cursorMode) return;
+                  cursorMode = on;
+                  cursor.setVisibility(on && fullscreenView == null ? View.VISIBLE : View.GONE);
+                  if (web != null) web.requestFocus();
+                  toast(on ? "Pointer mode" : "Arrow mode: left / right changes photo");
               }
 
               private void placeCursor() {
@@ -431,6 +604,7 @@ jobs:
               }
 
               private void touch(int action) {
+                  if (web == null) return;
                   MotionEvent ev = MotionEvent.obtain(
                       pressStart, SystemClock.uptimeMillis(), action, x, y, 0);
                   ev.setSource(InputDevice.SOURCE_TOUCHSCREEN);
@@ -438,17 +612,27 @@ jobs:
                   ev.recycle();
               }
 
-              /** Mouse-wheel event at the pointer, so inner scrolling areas also move. */
+              /** Mouse hover, so the desktop page shows its buttons under the pointer. */
+              private void hover() {
+                  mouse(MotionEvent.ACTION_HOVER_MOVE, 0);
+              }
+
+              /** Mouse wheel at the pointer, so inner scrolling areas also move. */
               private void scroll(float amount) {
+                  mouse(MotionEvent.ACTION_SCROLL, amount);
+              }
+
+              private void mouse(int action, float wheel) {
+                  if (web == null) return;
                   MotionEvent.PointerProperties p = new MotionEvent.PointerProperties();
                   p.id = 0;
                   p.toolType = MotionEvent.TOOL_TYPE_MOUSE;
                   MotionEvent.PointerCoords c = new MotionEvent.PointerCoords();
                   c.x = x;
                   c.y = y;
-                  c.setAxisValue(MotionEvent.AXIS_VSCROLL, amount);
+                  c.setAxisValue(MotionEvent.AXIS_VSCROLL, wheel);
                   long now = SystemClock.uptimeMillis();
-                  MotionEvent ev = MotionEvent.obtain(now, now, MotionEvent.ACTION_SCROLL, 1,
+                  MotionEvent ev = MotionEvent.obtain(now, now, action, 1,
                       new MotionEvent.PointerProperties[] { p },
                       new MotionEvent.PointerCoords[] { c },
                       0, 0, 1f, 1f, 0, 0, InputDevice.SOURCE_MOUSE, 0);
@@ -465,20 +649,29 @@ jobs:
                   if (fullscreenView == null) return;
                   root.removeView(fullscreenView);
                   fullscreenView = null;
-                  fullscreenCallback.onCustomViewHidden();
+                  WebChromeClient.CustomViewCallback callback = fullscreenCallback;
                   fullscreenCallback = null;
+                  if (callback != null) callback.onCustomViewHidden();
                   cursor.setVisibility(cursorMode ? View.VISIBLE : View.GONE);
-                  web.requestFocus();
+                  if (web != null) web.requestFocus();
               }
 
               private void toast(String text) {
-                  Toast.makeText(this, text, Toast.LENGTH_LONG).show();
+                  if (lastToast != null) lastToast.cancel();
+                  lastToast = Toast.makeText(this, text, Toast.LENGTH_SHORT);
+                  lastToast.show();
+              }
+
+              @Override
+              public void onWindowFocusChanged(boolean hasFocus) {
+                  super.onWindowFocusChanged(hasFocus);
+                  if (!hasFocus) stopMoving(); // key releases can get lost behind menus
               }
 
               @Override
               protected void onSaveInstanceState(Bundle out) {
                   super.onSaveInstanceState(out);
-                  if (web != null) web.saveState(out);
+                  out.putString("url", lastUrl);
               }
 
               @Override
@@ -493,7 +686,8 @@ jobs:
 
               @Override
               protected void onPause() {
-                  if (pressing && web != null) {
+                  stopMoving();
+                  if (pressing) {
                       pressing = false;
                       touch(MotionEvent.ACTION_CANCEL);
                   }
@@ -504,6 +698,7 @@ jobs:
 
               @Override
               protected void onDestroy() {
+                  stopMoving();
                   if (web != null) {
                       root.removeView(web);
                       web.destroy();
