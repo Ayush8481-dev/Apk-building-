@@ -1,8 +1,8 @@
 name: Build TV WebView Capture APK
 
 # Self-contained: no other files needed in the repo.
-# Generates a small Android TV app (WebView) with on-screen D-pad / OK / BACK / CAP buttons.
-# Ad-block script has been removed.
+# Android TV WebView app with on-screen D-pad / OK / BACK / CAP buttons.
+# CAP saves a PNG screenshot + a JSON dump of the page (HTML, scripts, data).
 
 on:
   workflow_dispatch:
@@ -36,7 +36,7 @@ jobs:
         run: |
           P="$GITHUB_WORKSPACE/_android"
           J="$P/app/src/main/java/com/local/ytadblock/tv"
-          mkdir -p "$J" "$P/app/src/main/res/drawable" "$P/app/src/main/res/xml"
+          mkdir -p "$J" "$P/app/src/main/assets" "$P/app/src/main/res/drawable" "$P/app/src/main/res/xml"
 
           cat > "$P/settings.gradle" <<'EOF'
           pluginManagement {
@@ -162,7 +162,7 @@ jobs:
           cat > "$P/app/src/main/res/xml/file_paths.xml" <<'EOF'
           <?xml version="1.0" encoding="utf-8"?>
           <paths>
-              <external-files-path name="captures" path="Pictures/" />
+              <external-files-path name="captures" path="." />
           </paths>
           EOF
 
@@ -185,6 +185,105 @@ jobs:
               <path android:fillColor="#FF0000" android:pathData="M120,60h80a16,16 0 0 1 16,16v28a16,16 0 0 1 -16,16h-80a16,16 0 0 1 -16,-16v-28a16,16 0 0 1 16,-16z" />
               <path android:fillColor="#FFFFFF" android:pathData="M150,78L150,102L174,90z" />
           </vector>
+          EOF
+
+          # ---- Page dump script: returns ONE JSON string describing the current page ----
+          cat > "$P/app/src/main/assets/dump.js" <<'EOF'
+          (function () {
+            function safe(f, d) { try { return f(); } catch (e) { return d; } }
+
+            function describe(el) {
+              var r = safe(function () { return el.getBoundingClientRect(); }, null);
+              return {
+                tag: el.tagName,
+                id: el.id || null,
+                cls: (typeof el.className === 'string' ? el.className : null),
+                role: el.getAttribute && el.getAttribute('role'),
+                tabindex: el.getAttribute && el.getAttribute('tabindex'),
+                href: el.href || null,
+                text: (el.innerText || el.value || '').toString().substring(0, 120),
+                rect: r ? { x: Math.round(r.left), y: Math.round(r.top),
+                            w: Math.round(r.width), h: Math.round(r.height) } : null
+              };
+            }
+
+            var out = {};
+            out.capturedAt = new Date().toISOString();
+            out.url = location.href;
+            out.title = document.title;
+            out.referrer = document.referrer;
+            out.readyState = document.readyState;
+            out.userAgent = navigator.userAgent;
+            out.language = navigator.language;
+            out.viewport = { w: window.innerWidth, h: window.innerHeight, dpr: window.devicePixelRatio };
+
+            out.activeElement = safe(function () {
+              return document.activeElement ? describe(document.activeElement) : null;
+            }, null);
+
+            out.meta = safe(function () {
+              return Array.prototype.map.call(document.querySelectorAll('meta'), function (m) {
+                return { name: m.getAttribute('name') || m.getAttribute('property') || m.getAttribute('http-equiv'),
+                         content: m.getAttribute('content') };
+              });
+            }, []);
+
+            out.focusables = safe(function () {
+              var list = document.querySelectorAll(
+                'a,button,input,select,textarea,[tabindex],[role="button"],[role="link"]');
+              var res = [];
+              for (var i = 0; i < list.length && i < 500; i++) res.push(describe(list[i]));
+              return res;
+            }, []);
+
+            // All scripts: external URLs and full inline code
+            out.scripts = safe(function () {
+              return Array.prototype.map.call(document.scripts, function (s) {
+                return { src: s.src || null, type: s.type || null, inline: s.src ? null : s.textContent };
+              });
+            }, []);
+
+            out.stylesheets = safe(function () {
+              return Array.prototype.map.call(
+                document.querySelectorAll('link[rel="stylesheet"]'), function (l) { return l.href; });
+            }, []);
+
+            out.iframes = safe(function () {
+              return Array.prototype.map.call(document.querySelectorAll('iframe'), function (f) { return f.src; });
+            }, []);
+
+            // Names of storage keys only (values are NOT saved: they can hold login tokens)
+            out.localStorageKeys = safe(function () { return Object.keys(localStorage); }, []);
+            out.sessionStorageKeys = safe(function () { return Object.keys(sessionStorage); }, []);
+
+            // Page-defined globals (anything not present in a clean iframe)
+            var custom = safe(function () {
+              var f = document.createElement('iframe');
+              f.style.display = 'none';
+              document.documentElement.appendChild(f);
+              var base = {};
+              Object.getOwnPropertyNames(f.contentWindow).forEach(function (k) { base[k] = 1; });
+              document.documentElement.removeChild(f);
+              return Object.getOwnPropertyNames(window).filter(function (k) { return !base[k]; });
+            }, []);
+            out.globalNames = custom;
+
+            // JSON data held in those globals (ytInitialData, ytcfg, etc.)
+            out.pageData = {};
+            custom.forEach(function (k) {
+              try {
+                var v = window[k];
+                if (v && typeof v === 'object' && !(v instanceof Node) && v !== window) {
+                  var s = JSON.stringify(v);
+                  if (s && s.length < 4000000) out.pageData[k] = JSON.parse(s);
+                }
+              } catch (e) { /* circular or blocked: skip */ }
+            });
+
+            out.html = document.documentElement.outerHTML;
+
+            return JSON.stringify(out);
+          })();
           EOF
 
           cat > "$J/MainActivity.java" <<'EOF'
@@ -211,6 +310,7 @@ jobs:
           import android.view.WindowManager;
           import android.webkit.CookieManager;
           import android.webkit.RenderProcessGoneDetail;
+          import android.webkit.ValueCallback;
           import android.webkit.WebChromeClient;
           import android.webkit.WebResourceRequest;
           import android.webkit.WebSettings;
@@ -224,10 +324,16 @@ jobs:
 
           import androidx.core.content.FileProvider;
 
+          import org.json.JSONTokener;
+
+          import java.io.ByteArrayOutputStream;
           import java.io.File;
           import java.io.FileOutputStream;
+          import java.io.InputStream;
           import java.io.OutputStream;
+          import java.nio.charset.StandardCharsets;
           import java.text.SimpleDateFormat;
+          import java.util.ArrayList;
           import java.util.Date;
           import java.util.Locale;
 
@@ -244,6 +350,7 @@ jobs:
               private WebView web;
               private LinearLayout panel;
               private TextView keyLabel;
+              private String dumpJs = "";
               private long lastBack = 0;
 
               private final Runnable hideLabel = new Runnable() {
@@ -255,6 +362,8 @@ jobs:
               protected void onCreate(Bundle savedInstanceState) {
                   super.onCreate(savedInstanceState);
                   getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+
+                  dumpJs = readAsset("dump.js");
 
                   FrameLayout root = new FrameLayout(this);
                   root.setBackgroundColor(Color.BLACK);
@@ -303,6 +412,18 @@ jobs:
                       web.loadUrl(START_URL);
                   }
                   web.requestFocus();
+              }
+
+              private String readAsset(String name) {
+                  try (InputStream in = getAssets().open(name)) {
+                      ByteArrayOutputStream out = new ByteArrayOutputStream();
+                      byte[] buf = new byte[4096];
+                      int n;
+                      while ((n = in.read(buf)) > 0) out.write(buf, 0, n);
+                      return out.toString("UTF-8");
+                  } catch (Exception e) {
+                      return "";
+                  }
               }
 
               // ---------------- On-screen buttons ----------------
@@ -386,11 +507,15 @@ jobs:
                   web.requestFocus();
               }
 
-              private void showKey(int code) {
-                  keyLabel.setText("Key: " + KeyEvent.keyCodeToString(code));
+              private void showLabel(String text, int ms) {
+                  keyLabel.setText(text);
                   keyLabel.setVisibility(View.VISIBLE);
                   keyLabel.removeCallbacks(hideLabel);
-                  keyLabel.postDelayed(hideLabel, 1500);
+                  keyLabel.postDelayed(hideLabel, ms);
+              }
+
+              private void showKey(int code) {
+                  showLabel("Key: " + KeyEvent.keyCodeToString(code), 1500);
               }
 
               // ---------------- Keys ----------------
@@ -448,10 +573,16 @@ jobs:
                   return super.dispatchKeyEvent(e);
               }
 
-              // ---------------- Capture ----------------
+              // ---------------- Capture (PNG + JSON) ----------------
 
               private void toast(String m) {
                   Toast.makeText(this, m, Toast.LENGTH_LONG).show();
+              }
+
+              private void writeBytes(File f, byte[] data) throws Exception {
+                  try (FileOutputStream o = new FileOutputStream(f)) {
+                      o.write(data);
+                  }
               }
 
               private void capture() {
@@ -461,60 +592,102 @@ jobs:
                               web.getWidth(), web.getHeight(), Bitmap.Config.ARGB_8888);
                       web.draw(new Canvas(bmp));       // page only, panel is not included
 
-                      String name = "capture_"
-                              + new SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(new Date())
-                              + ".png";
+                      ByteArrayOutputStream bos = new ByteArrayOutputStream();
+                      bmp.compress(Bitmap.CompressFormat.PNG, 100, bos);
+                      final byte[] png = bos.toByteArray();
 
-                      File dir = getExternalFilesDir(Environment.DIRECTORY_PICTURES);
-                      if (dir == null) { toast("Capture failed: no storage"); return; }
-                      dir.mkdirs();
-                      File f = new File(dir, name);
-                      try (FileOutputStream o = new FileOutputStream(f)) {
-                          bmp.compress(Bitmap.CompressFormat.PNG, 100, o);
+                      final String base = "capture_"
+                              + new SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(new Date());
+
+                      File docs = getExternalFilesDir(Environment.DIRECTORY_DOCUMENTS);
+                      if (docs == null) { toast("Capture failed: no storage"); return; }
+                      final File folder = new File(docs, "TVCapture");
+                      folder.mkdirs();
+
+                      final File pngFile = new File(folder, base + ".png");
+                      writeBytes(pngFile, png);
+                      if (Build.VERSION.SDK_INT >= 29) {
+                          saveToMediaStore(MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
+                                  "Pictures/TVCapture", base + ".png", "image/png", png);
                       }
 
-                      if (Build.VERSION.SDK_INT >= 29) saveToGallery(bmp, name);
+                      showLabel("Saving page JSON...", 4000);
 
-                      toast("Saved: " + f.getAbsolutePath());
-                      share(f);
+                      if (dumpJs.isEmpty()) {
+                          finishCapture(folder, base, pngFile, "{\"error\":\"dump.js missing\"}");
+                          return;
+                      }
+
+                      web.evaluateJavascript(dumpJs, new ValueCallback<String>() {
+                          @Override
+                          public void onReceiveValue(String raw) {
+                              String json = null;
+                              try {
+                                  Object o = new JSONTokener(raw).nextValue();
+                                  if (o instanceof String) json = (String) o;
+                              } catch (Exception ignored) { }
+                              if (json == null) {
+                                  json = "{\"error\":\"page returned no data\"}";
+                              }
+                              finishCapture(folder, base, pngFile, json);
+                          }
+                      });
                   } catch (Exception ex) {
                       toast("Capture failed: " + ex);
                   }
               }
 
+              private void finishCapture(File folder, String base, File pngFile, String json) {
+                  try {
+                      byte[] data = json.getBytes(StandardCharsets.UTF_8);
+                      File jsonFile = new File(folder, base + ".json");
+                      writeBytes(jsonFile, data);
+
+                      if (Build.VERSION.SDK_INT >= 29) {
+                          saveToMediaStore(MediaStore.Files.getContentUri("external"),
+                                  "Documents/TVCapture", base + ".json", "application/json", data);
+                      }
+
+                      toast("Saved PNG + JSON (" + (data.length / 1024) + " KB) in:\n"
+                              + folder.getAbsolutePath());
+                      share(pngFile, jsonFile);
+                  } catch (Exception ex) {
+                      toast("JSON save failed: " + ex);
+                  }
+              }
+
               @TargetApi(29)
-              private void saveToGallery(Bitmap bmp, String name) {
+              private void saveToMediaStore(Uri collection, String relPath, String name,
+                                            String mime, byte[] data) {
                   try {
                       ContentValues v = new ContentValues();
                       v.put(MediaStore.MediaColumns.DISPLAY_NAME, name);
-                      v.put(MediaStore.MediaColumns.MIME_TYPE, "image/png");
-                      v.put(MediaStore.MediaColumns.RELATIVE_PATH, "Pictures/TVCapture");
-                      Uri u = getContentResolver().insert(
-                              MediaStore.Images.Media.EXTERNAL_CONTENT_URI, v);
+                      v.put(MediaStore.MediaColumns.MIME_TYPE, mime);
+                      v.put(MediaStore.MediaColumns.RELATIVE_PATH, relPath);
+                      Uri u = getContentResolver().insert(collection, v);
                       if (u == null) return;
                       try (OutputStream o = getContentResolver().openOutputStream(u)) {
-                          if (o != null) bmp.compress(Bitmap.CompressFormat.PNG, 100, o);
+                          if (o != null) o.write(data);
                       }
                   } catch (Exception ignored) { }
               }
 
-              private void share(File f) {
+              private void share(File png, File json) {
                   try {
-                      Uri uri = FileProvider.getUriForFile(
-                              this, getPackageName() + ".fileprovider", f);
-                      Intent i = new Intent(Intent.ACTION_SEND);
-                      i.setType("image/png");
-                      i.putExtra(Intent.EXTRA_STREAM, uri);
+                      ArrayList<Uri> uris = new ArrayList<Uri>();
+                      uris.add(FileProvider.getUriForFile(this, getPackageName() + ".fileprovider", png));
+                      uris.add(FileProvider.getUriForFile(this, getPackageName() + ".fileprovider", json));
+                      Intent i = new Intent(Intent.ACTION_SEND_MULTIPLE);
+                      i.setType("*/*");
+                      i.putParcelableArrayListExtra(Intent.EXTRA_STREAM, uris);
                       i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
                       startActivity(Intent.createChooser(i, "Share capture"));
                   } catch (ActivityNotFoundException ex) {
-                      toast("No share app on this TV. File saved, see path above.");
+                      toast("No share app on this TV. Files are saved, see path above.");
                   } catch (Exception ignored) { }
               }
 
               // ---------------- Lifecycle ----------------
-
-              private String readyDummy() { return ""; }
 
               @Override
               protected void onSaveInstanceState(Bundle outState) {
