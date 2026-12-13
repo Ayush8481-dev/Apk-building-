@@ -379,10 +379,12 @@ jobs:
 
           import android.annotation.SuppressLint;
           import android.app.Activity;
+          import android.content.pm.PackageManager;
           import android.graphics.Color;
           import android.net.Uri;
           import android.os.Bundle;
           import android.os.SystemClock;
+          import android.view.Gravity;
           import android.view.InputDevice;
           import android.view.KeyEvent;
           import android.view.MotionEvent;
@@ -397,7 +399,9 @@ jobs:
           import android.webkit.WebSettings;
           import android.webkit.WebView;
           import android.webkit.WebViewClient;
+          import android.widget.Button;
           import android.widget.FrameLayout;
+          import android.widget.LinearLayout;
           import android.widget.Toast;
 
           import org.json.JSONObject;
@@ -415,6 +419,7 @@ jobs:
 
               private FrameLayout root;
               private WebView web;
+              private LinearLayout panel;      // test remote, touch devices only
               private View fullView;
               private WebChromeClient.CustomViewCallback fullCallback;
               private String navJs = "";
@@ -437,6 +442,10 @@ jobs:
                   web.setFocusable(true);
                   web.setFocusableInTouchMode(true);
                   root.addView(web, fill());
+                  // Phones and tablets get on-screen remote buttons. A TV has no touchscreen.
+                  if (getPackageManager().hasSystemFeature(PackageManager.FEATURE_TOUCHSCREEN)) {
+                      buildPanel();
+                  }
                   setContentView(root);
 
                   WebSettings s = web.getSettings();
@@ -461,6 +470,7 @@ jobs:
                           fullView = view;
                           fullCallback = callback;
                           root.addView(view, fill());
+                          if (panel != null) panel.bringToFront();
                       }
 
                       @Override
@@ -505,6 +515,62 @@ jobs:
                   } catch (Exception e) {
                       return "";
                   }
+              }
+
+              // ---------------- On-screen remote (for testing on mobile) ----------------
+
+              private int dp(int v) {
+                  return (int) (v * getResources().getDisplayMetrics().density);
+              }
+
+              private void buildPanel() {
+                  panel = new LinearLayout(this);
+                  panel.setOrientation(LinearLayout.VERTICAL);
+                  panel.setGravity(Gravity.CENTER_HORIZONTAL);
+                  panel.setBackgroundColor(0x88000000);
+                  panel.setPadding(dp(6), dp(6), dp(6), dp(6));
+
+                  panel.addView(row(button("\u25B2", KeyEvent.KEYCODE_DPAD_UP)));
+                  panel.addView(row(
+                          button("\u25C0", KeyEvent.KEYCODE_DPAD_LEFT),
+                          button("OK", KeyEvent.KEYCODE_DPAD_CENTER),
+                          button("\u25B6", KeyEvent.KEYCODE_DPAD_RIGHT)));
+                  panel.addView(row(button("\u25BC", KeyEvent.KEYCODE_DPAD_DOWN)));
+                  panel.addView(row(button("BACK", KeyEvent.KEYCODE_BACK)));
+
+                  FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(
+                          ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT,
+                          Gravity.BOTTOM | Gravity.END);
+                  lp.setMargins(0, 0, dp(12), dp(12));
+                  root.addView(panel, lp);
+              }
+
+              private LinearLayout row(View... views) {
+                  LinearLayout r = new LinearLayout(this);
+                  r.setGravity(Gravity.CENTER);
+                  for (View v : views) r.addView(v);
+                  return r;
+              }
+
+              /** Sends the same key a TV remote sends, so the phone tests the real code. */
+              private Button button(String label, final int code) {
+                  Button b = new Button(this);
+                  b.setText(label);
+                  b.setAllCaps(false);
+                  b.setTextSize(14);
+                  b.setMinWidth(0);
+                  b.setMinimumWidth(0);
+                  b.setPadding(0, 0, 0, 0);
+                  b.setFocusable(false);
+                  b.setOnClickListener(new View.OnClickListener() {
+                      @Override
+                      public void onClick(View v) {
+                          dispatchKeyEvent(new KeyEvent(KeyEvent.ACTION_DOWN, code));
+                          dispatchKeyEvent(new KeyEvent(KeyEvent.ACTION_UP, code));
+                      }
+                  });
+                  b.setLayoutParams(new LinearLayout.LayoutParams(dp(56), dp(44)));
+                  return b;
               }
 
               // ---------------- Remote control ----------------
