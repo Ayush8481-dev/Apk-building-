@@ -1,7 +1,8 @@
-name: Build Photos TV APK
+name: Build TV WebView Capture APK
 
 # Self-contained: no other files needed in the repo.
-# Android phone + TV app (WebView -> photos.google.com) with TV remote highlight navigation.
+# Generates a small Android TV app (WebView) with on-screen D-pad / OK / BACK / CAP buttons.
+# Ad-block script has been removed.
 
 on:
   workflow_dispatch:
@@ -35,7 +36,7 @@ jobs:
         run: |
           P="$GITHUB_WORKSPACE/_android"
           J="$P/app/src/main/java/com/local/ytadblock/tv"
-          mkdir -p "$J" "$P/app/src/main/assets" "$P/app/src/main/res/drawable"
+          mkdir -p "$J" "$P/app/src/main/res/drawable" "$P/app/src/main/res/xml"
 
           cat > "$P/settings.gradle" <<'EOF'
           pluginManagement {
@@ -51,7 +52,7 @@ jobs:
                   mavenCentral()
               }
           }
-          rootProject.name = "Photos"
+          rootProject.name = "YtAdBlockTv"
           include ':app'
           EOF
 
@@ -105,6 +106,10 @@ jobs:
                   targetCompatibility JavaVersion.VERSION_17
               }
           }
+
+          dependencies {
+              implementation 'androidx.core:core:1.13.1'
+          }
           EOF
 
           cat > "$P/app/src/main/AndroidManifest.xml" <<'EOF'
@@ -119,12 +124,22 @@ jobs:
 
               <application
                   android:allowBackup="false"
-                  android:label="Photos"
+                  android:label="TV WebView"
                   android:icon="@drawable/ic_launcher"
                   android:banner="@drawable/banner"
                   android:hardwareAccelerated="true"
                   android:usesCleartextTraffic="false"
                   android:theme="@android:style/Theme.NoTitleBar.Fullscreen">
+
+                  <provider
+                      android:name="androidx.core.content.FileProvider"
+                      android:authorities="com.local.ytadblock.tv.fileprovider"
+                      android:exported="false"
+                      android:grantUriPermissions="true">
+                      <meta-data
+                          android:name="android.support.FILE_PROVIDER_PATHS"
+                          android:resource="@xml/file_paths" />
+                  </provider>
 
                   <activity
                       android:name=".MainActivity"
@@ -144,496 +159,129 @@ jobs:
           </manifest>
           EOF
 
+          cat > "$P/app/src/main/res/xml/file_paths.xml" <<'EOF'
+          <?xml version="1.0" encoding="utf-8"?>
+          <paths>
+              <external-files-path name="captures" path="Pictures/" />
+          </paths>
+          EOF
+
           cat > "$P/app/src/main/res/drawable/ic_launcher.xml" <<'EOF'
+          <?xml version="1.0" encoding="utf-8"?>
           <vector xmlns:android="http://schemas.android.com/apk/res/android"
               android:width="96dp" android:height="96dp"
               android:viewportWidth="96" android:viewportHeight="96">
-              <path android:fillColor="#1F2A44" android:pathData="M0,0h96v96h-96z" />
-              <path android:fillColor="#7C83A0" android:pathData="M26,16h54v50h-54z" />
-              <path android:fillColor="#FFFFFF" android:pathData="M14,28h58v52h-58z" />
-              <path android:fillColor="#2D6A8F" android:pathData="M19,33h48v42h-48z" />
-              <path android:fillColor="#FFC857" android:pathData="M54,39a6,6 0,1 0,0.1 0z" />
-              <path android:fillColor="#5BC0BE" android:pathData="M19,75L36,50L49,66L55,60L67,75Z" />
+              <path android:fillColor="#FF0000" android:pathData="M0,0h96v96h-96z" />
+              <path android:fillColor="#FFFFFF" android:pathData="M38,28L38,68L70,48z" />
           </vector>
           EOF
 
           cat > "$P/app/src/main/res/drawable/banner.xml" <<'EOF'
+          <?xml version="1.0" encoding="utf-8"?>
           <vector xmlns:android="http://schemas.android.com/apk/res/android"
               android:width="320dp" android:height="180dp"
               android:viewportWidth="320" android:viewportHeight="180">
-              <path android:fillColor="#1F2A44" android:pathData="M0,0h320v180h-320z" />
-              <path android:fillColor="#FFFFFF" android:pathData="M122,20h76v70h-76z" />
-              <path android:fillColor="#2D6A8F" android:pathData="M128,26h64v58h-64z" />
-              <path android:fillColor="#FFC857" android:pathData="M176,33a8,8 0,1 0,0.1 0z" />
-              <path android:fillColor="#5BC0BE" android:pathData="M128,84L150,49L168,71L176,63L192,84Z" />
-              <group android:translateX="66" android:translateY="112">
-                  <path android:strokeColor="#FFFFFF" android:strokeWidth="6"
-                      android:pathData="M0,40V0H14a10,10 0,0 1,0 20H0 M34,0V40 M56,0V40 M34,20H56 M78,0a12,20 0,1 0,0.1 0z M100,0H122 M111,0V40 M144,0a12,20 0,1 0,0.1 0z M186,5C182,-1 168,-1 168,10S188,20 188,30S172,42 166,35" />
-              </group>
+              <path android:fillColor="#0F0F0F" android:pathData="M0,0h320v180h-320z" />
+              <path android:fillColor="#FF0000" android:pathData="M120,60h80a16,16 0 0 1 16,16v28a16,16 0 0 1 -16,16h-80a16,16 0 0 1 -16,-16v-28a16,16 0 0 1 16,-16z" />
+              <path android:fillColor="#FFFFFF" android:pathData="M150,78L150,102L174,90z" />
           </vector>
-          EOF
-
-          # Highlight box navigation for the TV remote
-          cat > "$P/app/src/main/assets/remote.js" <<'EOF'
-          (function () {
-            if (window.__tv) return;
-            var cur = null, box = null, path = '';
-            var SEL = 'a[href],button,input,textarea,select,[role=button],[role=tab],[role=menuitem],' +
-              '[role=menuitemradio],[role=menuitemcheckbox],[role=option],[role=link],[role=checkbox],' +
-              '[role=radio],[role=switch],[tabindex="0"]';
-
-            function viewer() { return /\/photo\/[^\/]{10,}/.test(location.pathname); }
-
-            // The part of an element that is on screen, or null
-            function area(e) {
-              var r = e.getBoundingClientRect();
-              var l = Math.max(r.left, 0), t = Math.max(r.top, 0);
-              var rt = Math.min(r.right, innerWidth), b = Math.min(r.bottom, innerHeight);
-              // Cut off whatever is scrolled out of the list that holds it
-              for (var p = e.parentElement; p && p !== document.body; p = p.parentElement) {
-                if (p.scrollHeight <= p.clientHeight + 1 && p.scrollWidth <= p.clientWidth + 1) continue;
-                if (getComputedStyle(p).overflow === 'visible') continue;
-                var c = p.getBoundingClientRect();
-                l = Math.max(l, c.left); t = Math.max(t, c.top);
-                rt = Math.min(rt, c.right); b = Math.min(b, c.bottom);
-              }
-              if (rt - l < 8 || b - t < 8) return null;
-              return { left: l, top: t, right: rt, bottom: b, x: (l + rt) / 2, y: (t + b) / 2 };
-            }
-
-            // True when the element is really on top, not hidden behind a panel or another page
-            function onTop(e, a) {
-              var pts = [[a.x, a.y], [a.left + (a.right - a.left) * 0.3, a.top + (a.bottom - a.top) * 0.7]];
-              for (var i = 0; i < pts.length; i++) {
-                var hit = document.elementFromPoint(pts[i][0], pts[i][1]);
-                if (!hit) continue;
-                if (e === hit || e.contains(hit)) return true;
-                // Photo tiles draw the picture in a neighbour of the link
-                var p = e.parentElement;
-                if (p && p !== document.body && p.contains(hit)) {
-                  var pr = p.getBoundingClientRect(), er = e.getBoundingClientRect();
-                  if (pr.width * pr.height <= er.width * er.height * 1.3) return true;
-                }
-              }
-              return false;
-            }
-
-            function popup() {
-              var list = document.querySelectorAll('[role=menu],[role=listbox],[role=dialog],[aria-modal=true]');
-              for (var i = list.length - 1; i >= 0; i--) {
-                var a = area(list[i]);
-                if (a && getComputedStyle(list[i]).visibility !== 'hidden' && onTop(list[i], a)) return list[i];
-              }
-              return null;
-            }
-
-            function items() {
-              var scope = popup() || document, out = [];
-              var all = scope.querySelectorAll(SEL);
-              for (var i = 0; i < all.length; i++) {
-                var e = all[i], a = area(e);
-                if (!a || e.disabled || e.getAttribute('aria-hidden') === 'true') continue;
-                var r = e.getBoundingClientRect();
-                if (r.width * r.height > innerWidth * innerHeight * 0.5) continue;
-                // In the photo viewer, left and right already change photos
-                var js = e.getAttribute('jsname');
-                if (viewer() && (js === 'ttdpI' || js === 'OCpkoe')) continue;
-                var s = getComputedStyle(e);
-                if (s.visibility === 'hidden' || !onTop(e, a)) continue;
-                out.push({ e: e, a: a });
-              }
-              // Drop the small select circle on a photo: long press OK uses it
-              return out.filter(function (c) {
-                if (c.e.getAttribute('role') !== 'checkbox') return true;
-                return !out.some(function (o) {
-                  return o.e.tagName === 'A' && c.a.x > o.a.left && c.a.x < o.a.right &&
-                    c.a.y > o.a.top && c.a.y < o.a.bottom;
-                });
-              });
-            }
-
-            function draw() {
-              requestAnimationFrame(draw);
-              if (!box) return;
-              var a = cur && cur.isConnected && path === location.pathname ? area(cur) : null;
-              if (!a) { box.style.display = 'none'; return; }
-              var s = box.style;
-              s.display = 'block';
-              s.left = a.left + 'px';
-              s.top = a.top + 'px';
-              s.width = (a.right - a.left) + 'px';
-              s.height = (a.bottom - a.top) + 'px';
-            }
-
-            function focus(e) {
-              cur = e;
-              path = location.pathname;
-              if (!box) {
-                box = document.createElement('div');
-                var s = box.style;
-                s.position = 'fixed';
-                s.pointerEvents = 'none';
-                s.zIndex = '2147483647';
-                s.boxSizing = 'border-box';
-                s.border = '3px solid #4da3ff';
-                s.borderRadius = '6px';
-                s.boxShadow = '0 0 0 2px #000, 0 0 12px #4da3ff';
-                s.display = 'none';
-                document.documentElement.appendChild(box);
-                requestAnimationFrame(draw);
-              }
-              if (e.scrollIntoView) e.scrollIntoView({ block: 'nearest', inline: 'nearest' });
-            }
-
-            function clear() {
-              cur = null;
-              if (box) box.style.display = 'none';
-              // Leave text boxes alone so search suggestions stay open
-              var f = document.activeElement;
-              if (f && f.blur && !/^(INPUT|TEXTAREA)$/.test(f.tagName)) f.blur();
-            }
-
-            function valid() {
-              if (path !== location.pathname) cur = null;
-              return cur && cur.isConnected && area(cur);
-            }
-
-            function first(list) {
-              var photos = list.filter(function (c) {
-                return c.e.tagName === 'A' && /\/(photo|search|album)\//.test(c.e.getAttribute('href') || '') &&
-                  c.a.right - c.a.left > 60 && c.a.bottom - c.a.top > 60;
-              });
-              var pool = photos.length ? photos : list;
-              pool.sort(function (p, q) { return (p.a.top - q.a.top) || (p.a.left - q.a.left); });
-              return pool[0];
-            }
-
-            function best(dir, from, list) {
-              var found = null, score = 1e9;
-              list.forEach(function (c) {
-                if (c.e === cur) return;
-                var a = c.a, main, side, off;
-                if (dir === 'left' || dir === 'right') {
-                  if (dir === 'right' ? a.x <= from.right - 2 : a.x >= from.left + 2) return;
-                  main = dir === 'right' ? a.left - from.right : from.left - a.right;
-                  side = Math.max(0, a.top - from.bottom, from.top - a.bottom);
-                  off = Math.abs(a.y - from.y);
-                } else {
-                  if (dir === 'down' ? a.y <= from.bottom - 2 : a.y >= from.top + 2) return;
-                  main = dir === 'down' ? a.top - from.bottom : from.top - a.bottom;
-                  side = Math.max(0, a.left - from.right, from.left - a.right);
-                  off = Math.abs(a.x - from.x);
-                }
-                var value = Math.max(0, main) + side * 3 + off * 0.3;
-                if (value < score) { score = value; found = c; }
-              });
-              return found;
-            }
-
-            function scrollable(e) {
-              for (; e && e !== document.body; e = e.parentElement) {
-                if (e.scrollHeight > e.clientHeight + 20 &&
-                    /auto|scroll/.test(getComputedStyle(e).overflowY)) return e;
-              }
-              return null;
-            }
-
-            function biggestScroller() {
-              var found = null, size = 0;
-              var all = document.querySelectorAll('div,main,c-wiz');
-              for (var i = 0; i < all.length; i++) {
-                var e = all[i];
-                if (e.scrollHeight <= e.clientHeight + 20) continue;
-                var a = area(e);
-                if (!a || !/auto|scroll/.test(getComputedStyle(e).overflowY) || !onTop(e, a)) continue;
-                var n = (a.right - a.left) * (a.bottom - a.top);
-                if (n > size) { size = n; found = e; }
-              }
-              return found || document.scrollingElement;
-            }
-
-            function scrollByPart(el, sign, part) {
-              if (!el) return false;
-              var before = el.scrollTop;
-              el.scrollTop += sign * el.clientHeight * part;
-              return el.scrollTop !== before;
-            }
-
-            function at(a) { return Math.round(a.x) + ',' + Math.round(a.y) + ',' + innerWidth; }
-
-            window.__tv = {
-              move: function (dir) {
-                var from = valid();
-                if (!from) {
-                  clear();
-                  if (viewer() && (dir === 'left' || dir === 'right')) return 'key';
-                  var list = items();
-                  var start = viewer() ? list.sort(function (p, q) {
-                    return (p.a.top - q.a.top) || (p.a.left - q.a.left);
-                  })[0] : first(list);
-                  if (start) focus(start.e);
-                  return '';
-                }
-                var next = best(dir, from, items());
-                if (dir === 'up' || dir === 'down') {
-                  // Scroll a list to its end before jumping out of it
-                  var own = scrollable(cur);
-                  var sc = own || (next ? null : biggestScroller());
-                  var view = sc && area(sc);
-                  if (sc && (!next || !sc.contains(next.e)) &&
-                      scrollByPart(sc, dir === 'down' ? 1 : -1, 0.6)) {
-                    var edge = view ? (dir === 'down' ? view.top : view.bottom) : (dir === 'down' ? 0 : innerHeight);
-                    var moved = (sc.contains(cur) && area(cur)) || { left: from.left, right: from.right,
-                      x: from.x, top: edge, bottom: edge, y: edge };
-                    next = best(dir, moved, items().filter(function (c) { return sc.contains(c.e); }));
-                  } else if (!next && viewer() && dir === 'down') {
-                    clear(); // back to the photo
-                  }
-                }
-                if (next) focus(next.e);
-                return '';
-              },
-              point: function () {
-                var a = valid();
-                if (a) return at(a);
-                if (viewer()) return at({ x: innerWidth / 2, y: innerHeight / 2 });
-                this.move('down');
-                return '';
-              },
-              select: function () {
-                var a = valid();
-                if (!a) return '';
-                var boxes = document.querySelectorAll('[role=checkbox]');
-                for (var i = 0; i < boxes.length; i++) {
-                  var b = area(boxes[i]);
-                  if (b && b.x > a.left && b.x < a.right && b.y > a.top && b.y < a.bottom) return 'tap:' + at(b);
-                }
-                return 'hold:' + at(a);
-              },
-              page: function (sign) {
-                scrollByPart(biggestScroller(), sign, 0.85);
-                cur = null;
-                return '';
-              },
-              popup: function () { return popup() ? '1' : ''; },
-              clear: function () { clear(); return ''; }
-            };
-          })();
-          EOF
-
-          # Reads only the page layout (buttons, links, positions) when you press CAP
-          cat > "$P/app/src/main/assets/capture.js" <<'EOF'
-          (function () {
-            if (location.hostname !== 'photos.google.com') return '';
-            var KNOWN = ['', 'u', 'photos', 'albums', 'sharing', 'search', 'favorites', 'trash', 'archive',
-              'photo', 'album', 'share', 'explore', 'people', 'login', 'collections', 'updates', 'settings',
-              'things', 'places', 'documents', 'utilities'];
-            function path(u) {
-              try {
-                return new URL(u, location.href).pathname.split('/').map(function (p) {
-                  return KNOWN.indexOf(p) >= 0 || /^\d$/.test(p) ? p : 'ID';
-                }).join('/');
-              } catch (e) { return '?'; }
-            }
-            function clean(s) {
-              s = (s || '').replace(/\s+/g, ' ').trim();
-              if (/account|@/i.test(s)) return '<account>';
-              return s.replace(/\d/g, '#').slice(0, 40);
-            }
-            function box(r) {
-              return Math.round(r.left) + ',' + Math.round(r.top) + ' ' +
-                Math.round(r.width) + 'x' + Math.round(r.height);
-            }
-            function cls(e) {
-              return (e.getAttribute('class') || '').split(' ').slice(0, 3).join('.');
-            }
-            var out = ['=== page ' + path(location.href) + '  view ' + innerWidth + 'x' + innerHeight +
-              '  focus ' + (document.activeElement ? document.activeElement.tagName : '-')];
-            var all = document.querySelectorAll('a[href],button,input,[role],[tabindex]');
-            var count = 0;
-            for (var i = 0; i < all.length && count < 150; i++) {
-              var e = all[i], r = e.getBoundingClientRect();
-              if (!r.width || !r.height || r.bottom < 0 || r.top > innerHeight ||
-                  r.right < 0 || r.left > innerWidth) continue;
-              var tag = e.tagName.toLowerCase(), role = e.getAttribute('role') || '';
-              var href = e.getAttribute('href') ? path(e.getAttribute('href')) : '';
-              // Names are kept only for app controls, never for photos, albums, people or search results
-              var content = e.querySelector('img,[style*="background-image"]') ||
-                href.indexOf('ID') >= 0 || /checkbox|option|gridcell|listitem/.test(role);
-              var control = tag === 'button' || /^(button|tab|menuitem)$/.test(role) || (tag === 'a' && href);
-              if (tag === 'div' && !/^(View|Expand|Close|Add|Change)/.test(e.getAttribute('aria-label') || ''))
-                content = true;
-              var label = content ? '<item>' : control ?
-                clean(e.getAttribute('aria-label') || e.textContent) : '';
-              out.push([tag, role && 'role=' + role,
-                e.hasAttribute('tabindex') ? 'tab=' + e.getAttribute('tabindex') : '',
-                tag === 'input' ? 'type=' + e.type : '',
-                box(r), cls(e) && 'class=' + cls(e),
-                e.getAttribute('jsname') ? 'jsname=' + e.getAttribute('jsname') : '',
-                href && 'href=' + href,
-                label && '"' + label + '"'].filter(Boolean).join(' '));
-              count++;
-            }
-            var nodes = document.querySelectorAll('div,main,c-wiz');
-            for (var j = 0, n = 0; j < nodes.length && n < 10; j++) {
-              var d = nodes[j];
-              if (d.scrollHeight > d.clientHeight + 50 &&
-                  /auto|scroll/.test(getComputedStyle(d).overflowY)) {
-                out.push('scroller ' + box(d.getBoundingClientRect()) + ' class=' + cls(d));
-                n++;
-              }
-            }
-            return out.join('\n');
-          })();
           EOF
 
           cat > "$J/MainActivity.java" <<'EOF'
           package com.local.ytadblock.tv;
 
+          import android.annotation.SuppressLint;
+          import android.annotation.TargetApi;
           import android.app.Activity;
-          import android.app.AlertDialog;
-          import android.content.ClipData;
-          import android.content.ClipboardManager;
+          import android.content.ActivityNotFoundException;
           import android.content.ContentValues;
           import android.content.Intent;
-          import android.content.SharedPreferences;
-          import android.content.pm.PackageManager;
+          import android.graphics.Bitmap;
+          import android.graphics.Canvas;
           import android.graphics.Color;
           import android.net.Uri;
           import android.os.Build;
           import android.os.Bundle;
           import android.os.Environment;
-          import android.os.SystemClock;
           import android.provider.MediaStore;
-          import android.util.Log;
           import android.view.Gravity;
-          import android.view.InputDevice;
           import android.view.KeyEvent;
-          import android.view.MotionEvent;
           import android.view.View;
+          import android.view.ViewGroup;
           import android.view.WindowManager;
           import android.webkit.CookieManager;
           import android.webkit.RenderProcessGoneDetail;
-          import android.webkit.ValueCallback;
           import android.webkit.WebChromeClient;
-          import android.webkit.WebResourceError;
           import android.webkit.WebResourceRequest;
           import android.webkit.WebSettings;
           import android.webkit.WebView;
           import android.webkit.WebViewClient;
+          import android.widget.Button;
           import android.widget.FrameLayout;
+          import android.widget.LinearLayout;
           import android.widget.TextView;
           import android.widget.Toast;
 
-          import org.json.JSONArray;
+          import androidx.core.content.FileProvider;
 
-          import java.io.ByteArrayOutputStream;
           import java.io.File;
           import java.io.FileOutputStream;
-          import java.io.InputStream;
           import java.io.OutputStream;
-          import java.util.ArrayList;
+          import java.text.SimpleDateFormat;
+          import java.util.Date;
+          import java.util.Locale;
 
-          /** The remote moves a highlight box over the page. There is no mouse pointer. */
           public class MainActivity extends Activity {
+
+              // Page that opens at launch. Change this to any URL you want to test.
               private static final String START_URL = "https://photos.google.com/login";
-              private static final String PHOTOS_URL = "https://photos.google.com/";
+
+              // TV-style user agent.
               private static final String TV_UA =
-                  "Mozilla/5.0 (SMART-TV; LINUX; Tizen 6.5) AppleWebKit/537.36 (KHTML, like Gecko) "
-                  + "85.0.4183.93/6.5 TV Safari/537.36";
+                      "Mozilla/5.0 (SMART-TV; LINUX; Tizen 6.5) AppleWebKit/537.36 (KHTML, like Gecko) "
+                              + "85.0.4183.93/6.5 TV Safari/537.36";
 
-              private FrameLayout root;
               private WebView web;
-              private View fullscreenView;
-              private WebChromeClient.CustomViewCallback fullscreenCallback;
-              private SharedPreferences prefs;
-              private Toast lastToast;
-              private FrameLayout pad;          // on-screen remote, phones only
-              private TextView padShow;
-              private final ArrayList<String> captures = new ArrayList<>();
+              private LinearLayout panel;
+              private TextView keyLabel;
+              private long lastBack = 0;
 
-              private String remoteJs = "";
-              private String lastUrl = START_URL;
-              private long busyUntil, lastMove, okDownAt, lastExitPress, lastRendererDeath;
-              private int rendererDeaths;
-              private boolean okHeld, okLong, backPressed, backLongHandled;
+              private final Runnable hideLabel = new Runnable() {
+                  @Override public void run() { keyLabel.setVisibility(View.GONE); }
+              };
 
+              @SuppressLint("SetJavaScriptEnabled")
               @Override
-              protected void onCreate(Bundle state) {
-                  super.onCreate(state);
-                  prefs = getSharedPreferences("app", MODE_PRIVATE);
-                  installCrashRecorder();
-                  remoteJs = readAsset("remote.js");
+              protected void onCreate(Bundle savedInstanceState) {
+                  super.onCreate(savedInstanceState);
                   getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
 
-                  root = new FrameLayout(this);
-                  setContentView(root);
-                  if (state != null) lastUrl = state.getString("url", START_URL);
-                  startWeb(lastUrl);
+                  FrameLayout root = new FrameLayout(this);
+                  root.setBackgroundColor(Color.BLACK);
 
-                  // TVs have no touchscreen, so they never get the on-screen remote
-                  if (getPackageManager().hasSystemFeature(PackageManager.FEATURE_TOUCHSCREEN)) {
-                      addPad();
-                  }
-
-                  String crash = prefs.getString("crash", null);
-                  if (crash != null) {
-                      prefs.edit().remove("crash").apply();
-                      new AlertDialog.Builder(this)
-                          .setTitle("The app crashed last time. Take a photo of this:")
-                          .setMessage(crash)
-                          .setPositiveButton("OK", null)
-                          .show();
-                  } else {
-                      toast("Arrows move, OK opens, hold OK selects, hold BACK for menu.");
-                  }
-              }
-
-              private void installCrashRecorder() {
-                  Thread.UncaughtExceptionHandler old = Thread.getDefaultUncaughtExceptionHandler();
-                  if (old instanceof Recorder) old = ((Recorder) old).next;
-                  Thread.setDefaultUncaughtExceptionHandler(new Recorder(prefs, old));
-              }
-
-              private static final class Recorder implements Thread.UncaughtExceptionHandler {
-                  final SharedPreferences prefs;
-                  final Thread.UncaughtExceptionHandler next;
-
-                  Recorder(SharedPreferences prefs, Thread.UncaughtExceptionHandler next) {
-                      this.prefs = prefs;
-                      this.next = next;
-                  }
-
-                  @Override
-                  public void uncaughtException(Thread t, Throwable e) {
-                      String text = Log.getStackTraceString(e);
-                      if (text.length() > 1500) text = text.substring(0, 1500);
-                      prefs.edit().putString("crash", text).commit();
-                      if (next != null) next.uncaughtException(t, e);
-                  }
-              }
-
-              private void startWeb(String url) {
                   web = new WebView(this);
-                  root.addView(web, 0, new FrameLayout.LayoutParams(-1, -1));
                   web.setBackgroundColor(Color.BLACK);
+                  web.setFocusable(true);
+                  root.addView(web, new FrameLayout.LayoutParams(
+                          ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+
+                  buildPanel(root);
+                  buildKeyLabel(root);
+                  setContentView(root);
 
                   WebSettings s = web.getSettings();
-                  s.setUserAgentString(TV_UA);
                   s.setJavaScriptEnabled(true);
                   s.setDomStorageEnabled(true);
-                  s.setUseWideViewPort(true);
-                  s.setLoadWithOverviewMode(true);
                   s.setMediaPlaybackRequiresUserGesture(false);
+                  s.setUserAgentString(TV_UA);
+                  s.setLoadWithOverviewMode(true);
+                  s.setUseWideViewPort(true);
 
-                  CookieManager.getInstance().setAcceptCookie(true);
-                  CookieManager.getInstance().setAcceptThirdPartyCookies(web, true);
+                  CookieManager cm = CookieManager.getInstance();
+                  cm.setAcceptCookie(true);
+                  cm.setAcceptThirdPartyCookies(web, true);
 
-                  // Ask Android not to kill the page process first when memory is low
-                  if (Build.VERSION.SDK_INT >= 26) {
-                      web.setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_IMPORTANT, false);
-                  }
-
+                  web.setWebChromeClient(new WebChromeClient());
                   web.setWebViewClient(new WebViewClient() {
                       @Override
                       public boolean shouldOverrideUrlLoading(WebView v, WebResourceRequest r) {
@@ -643,486 +291,257 @@ jobs:
                       }
 
                       @Override
-                      public void doUpdateVisitedHistory(WebView v, String newUrl, boolean isReload) {
-                          lastUrl = newUrl;
-                          busyUntil = 0;
-                      }
-
-                      @Override
-                      public void onReceivedError(WebView v, WebResourceRequest r, WebResourceError e) {
-                          if (r.isForMainFrame()) toast("Could not load. Check internet, then MENU > Reload.");
-                      }
-
-                      @Override
                       public boolean onRenderProcessGone(WebView v, RenderProcessGoneDetail d) {
-                          if (v == web) restartWeb(d.didCrash());
-                          return true; // handled, so the app stays open
+                          recreate();
+                          return true;
                       }
                   });
 
-                  web.setWebChromeClient(new WebChromeClient() {
-                      @Override
-                      public void onShowCustomView(View view, CustomViewCallback callback) {
-                          if (fullscreenView != null) {
-                              callback.onCustomViewHidden();
-                              return;
-                          }
-                          fullscreenView = view;
-                          fullscreenCallback = callback;
-                          root.addView(view, new FrameLayout.LayoutParams(-1, -1));
-                          if (pad != null) pad.bringToFront();
-                      }
-
-                      @Override
-                      public void onHideCustomView() {
-                          exitFullscreen();
-                      }
-                  });
-
-                  web.loadUrl(url);
+                  if (savedInstanceState != null) {
+                      web.restoreState(savedInstanceState);
+                  } else {
+                      web.loadUrl(START_URL);
+                  }
                   web.requestFocus();
               }
 
-              private void restartWeb(boolean crashed) {
-                  if (fullscreenView != null) {
-                      root.removeView(fullscreenView);
-                      fullscreenView = null;
-                      fullscreenCallback = null;
-                  }
-                  root.removeView(web);
-                  web.destroy();
-                  web = null;
+              // ---------------- On-screen buttons ----------------
 
-                  long now = SystemClock.uptimeMillis();
-                  rendererDeaths = now - lastRendererDeath < 60000 ? rendererDeaths + 1 : 1;
-                  lastRendererDeath = now;
-                  if (rendererDeaths > 3) {
-                      toast("The page keeps crashing. Restart the TV or update Android System WebView.");
-                      finish();
-                      return;
-                  }
-                  toast(crashed ? "Page crashed. Reloading." : "TV ran low on memory. Reloading.");
-                  // A second failure goes to the home page, in case one heavy page causes it
-                  final String url = rendererDeaths > 1 ? START_URL : lastUrl;
-                  busyUntil = 0;
-                  root.postDelayed(() -> {
-                      if (!isDestroyed() && !isFinishing() && web == null) startWeb(url);
-                  }, 500);
+              private int dp(int v) {
+                  return (int) (v * getResources().getDisplayMetrics().density);
               }
 
-              // ---- Remote keys ----
-
-              @Override
-              public boolean dispatchKeyEvent(KeyEvent e) {
-                  if (web == null) return super.dispatchKeyEvent(e);
-                  int code = e.getKeyCode();
-                  boolean down = e.getAction() == KeyEvent.ACTION_DOWN;
-                  boolean first = down && e.getRepeatCount() == 0;
-
-                  if (code == KeyEvent.KEYCODE_BACK) {
-                      handleBack(e);
-                      return true;
-                  }
-                  if (fullscreenView != null) return super.dispatchKeyEvent(e);
-                  // Phone keyboards send their keys untouched
-                  if ((e.getFlags() & KeyEvent.FLAG_SOFT_KEYBOARD) != 0) return super.dispatchKeyEvent(e);
-
-                  String dir = null;
-                  switch (code) {
-                      case KeyEvent.KEYCODE_DPAD_LEFT: dir = "left"; break;
-                      case KeyEvent.KEYCODE_DPAD_RIGHT: dir = "right"; break;
-                      case KeyEvent.KEYCODE_DPAD_UP: dir = "up"; break;
-                      case KeyEvent.KEYCODE_DPAD_DOWN: dir = "down"; break;
-                      case KeyEvent.KEYCODE_DPAD_CENTER:
-                      case KeyEvent.KEYCODE_ENTER:
-                      case KeyEvent.KEYCODE_NUMPAD_ENTER:
-                      case KeyEvent.KEYCODE_BUTTON_A:
-                          handleOk(e);
-                          return true;
-                      case KeyEvent.KEYCODE_MENU:
-                          if (first) showMenu();
-                          return true;
-                      case KeyEvent.KEYCODE_MEDIA_REWIND:
-                      case KeyEvent.KEYCODE_MEDIA_PREVIOUS:
-                          if (first) pressKey(KeyEvent.KEYCODE_DPAD_LEFT);
-                          return true;
-                      case KeyEvent.KEYCODE_MEDIA_FAST_FORWARD:
-                      case KeyEvent.KEYCODE_MEDIA_NEXT:
-                          if (first) pressKey(KeyEvent.KEYCODE_DPAD_RIGHT);
-                          return true;
-                      case KeyEvent.KEYCODE_CHANNEL_UP:
-                      case KeyEvent.KEYCODE_PAGE_UP:
-                          if (first) tv("page(-1)", r -> { });
-                          return true;
-                      case KeyEvent.KEYCODE_CHANNEL_DOWN:
-                      case KeyEvent.KEYCODE_PAGE_DOWN:
-                          if (first) tv("page(1)", r -> { });
-                          return true;
-                      default:
-                          return super.dispatchKeyEvent(e);
-                  }
-                  if (down) moveHighlight(dir);
-                  return true;
-              }
-
-              private void handleBack(KeyEvent e) {
-                  if (e.getAction() == KeyEvent.ACTION_DOWN) {
-                      if (e.getRepeatCount() == 0) {
-                          backPressed = true;
-                          backLongHandled = false;
-                      } else if (!backLongHandled && e.getEventTime() - e.getDownTime() >= 600) {
-                          backLongHandled = true;
-                          showMenu();
-                      }
-                      return;
-                  }
-                  if (!backPressed) return; // the press went to the keyboard or a menu
-                  backPressed = false;
-                  if (backLongHandled || e.isCanceled()) return;
-                  if (fullscreenView != null) {
-                      exitFullscreen();
-                      return;
-                  }
-                  // BACK closes an open popup first
-                  tv("popup()", result -> {
-                      if (web == null) return;
-                      if ("\"1\"".equals(result)) {
-                          pressKey(KeyEvent.KEYCODE_ESCAPE);
-                      } else if (web.canGoBack()) {
-                          web.goBack();
-                      } else if (SystemClock.uptimeMillis() - lastExitPress < 2000) {
-                          finish();
-                      } else {
-                          lastExitPress = SystemClock.uptimeMillis();
-                          toast("Press BACK again to exit");
-                      }
+              private Button btn(String label, final Runnable action) {
+                  Button b = new Button(this);
+                  b.setText(label);
+                  b.setAllCaps(false);
+                  b.setTextSize(14);
+                  b.setMinWidth(0);
+                  b.setMinimumWidth(0);
+                  b.setPadding(0, 0, 0, 0);
+                  b.setFocusable(false);               // keep D-pad focus on the web page
+                  b.setFocusableInTouchMode(false);
+                  b.setOnClickListener(new View.OnClickListener() {
+                      @Override public void onClick(View v) { action.run(); }
                   });
+                  b.setLayoutParams(new LinearLayout.LayoutParams(dp(66), dp(48)));
+                  return b;
               }
 
-              private void tv(String call, ValueCallback<String> done) {
-                  if (web != null) web.evaluateJavascript(remoteJs + "\n__tv." + call, done);
+              private LinearLayout row(View... views) {
+                  LinearLayout r = new LinearLayout(this);
+                  r.setOrientation(LinearLayout.HORIZONTAL);
+                  r.setGravity(Gravity.CENTER);
+                  for (View v : views) r.addView(v);
+                  return r;
               }
 
-              private void moveHighlight(String dir) {
-                  long now = SystemClock.uptimeMillis();
-                  // Skip repeats while the page is still busy, so moves never queue up
-                  if (now < busyUntil || now - lastMove < 120) return;
-                  lastMove = now;
-                  busyUntil = now + 600;
-                  tv("move('" + dir + "')", result -> {
-                      busyUntil = 0;
-                      if (web == null || !"\"key\"".equals(result)) return;
-                      // Single photo: the page's own arrow keys change the photo
-                      pressKey(dir.equals("left")
-                          ? KeyEvent.KEYCODE_DPAD_LEFT : KeyEvent.KEYCODE_DPAD_RIGHT);
-                  });
+              private Runnable key(final int code) {
+                  return new Runnable() {
+                      @Override public void run() { sendKey(code); }
+                  };
               }
 
-              private void handleOk(KeyEvent e) {
-                  if (e.getAction() == KeyEvent.ACTION_DOWN) {
-                      if (e.getRepeatCount() == 0) {
-                          okHeld = true;
-                          okLong = false;
-                          okDownAt = e.getEventTime();
-                      } else if (okHeld && !okLong && e.getEventTime() - okDownAt >= 600) {
-                          okLong = true;
-                          tv("select()", this::tapResult);
-                      }
-                  } else if (okHeld) {
-                      okHeld = false;
-                      if (!okLong) tv("point()", this::tapResult);
-                  }
+              private void buildPanel(FrameLayout root) {
+                  panel = new LinearLayout(this);
+                  panel.setOrientation(LinearLayout.VERTICAL);
+                  panel.setGravity(Gravity.CENTER_HORIZONTAL);
+                  panel.setBackgroundColor(0xAA000000);
+                  panel.setPadding(dp(8), dp(8), dp(8), dp(8));
+
+                  panel.addView(row(btn("\u25B2", key(KeyEvent.KEYCODE_DPAD_UP))));
+                  panel.addView(row(
+                          btn("\u25C0", key(KeyEvent.KEYCODE_DPAD_LEFT)),
+                          btn("OK", key(KeyEvent.KEYCODE_DPAD_CENTER)),
+                          btn("\u25B6", key(KeyEvent.KEYCODE_DPAD_RIGHT))));
+                  panel.addView(row(btn("\u25BC", key(KeyEvent.KEYCODE_DPAD_DOWN))));
+                  panel.addView(row(
+                          btn("BACK", new Runnable() { @Override public void run() { handleBack(); } }),
+                          btn("CAP", new Runnable() { @Override public void run() { capture(); } }),
+                          btn("HIDE", new Runnable() { @Override public void run() { togglePanel(); } })));
+
+                  FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(
+                          ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT,
+                          Gravity.BOTTOM | Gravity.END);
+                  lp.setMargins(0, 0, dp(16), dp(16));
+                  root.addView(panel, lp);
               }
 
-              /** The page answers "x,y,pageWidth"; tap there like a finger. */
-              private void tapResult(String result) {
-                  if (web == null || result == null) return;
-                  String text = result.replace("\"", "");
-                  boolean hold = text.startsWith("hold:");
-                  String[] parts = text.substring(text.indexOf(':') + 1).split(",");
-                  if (parts.length != 3) return;
-                  float px, py;
-                  try {
-                      float scale = web.getWidth() / Float.parseFloat(parts[2]);
-                      px = Float.parseFloat(parts[0]) * scale;
-                      py = Float.parseFloat(parts[1]) * scale;
-                  } catch (NumberFormatException ex) {
-                      return;
-                  }
-                  long start = SystemClock.uptimeMillis();
-                  WebView target = web;
-                  touchAt(MotionEvent.ACTION_DOWN, px, py, start);
-                  root.postDelayed(() -> {
-                      if (web == target) touchAt(MotionEvent.ACTION_UP, px, py, start);
-                  }, hold ? 700 : 60);
+              private void buildKeyLabel(FrameLayout root) {
+                  keyLabel = new TextView(this);
+                  keyLabel.setTextColor(Color.WHITE);
+                  keyLabel.setTextSize(18);
+                  keyLabel.setBackgroundColor(0xCC000000);
+                  keyLabel.setPadding(dp(12), dp(6), dp(12), dp(6));
+                  keyLabel.setVisibility(View.GONE);
+                  FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(
+                          ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT,
+                          Gravity.TOP | Gravity.START);
+                  lp.setMargins(dp(16), dp(16), 0, 0);
+                  root.addView(keyLabel, lp);
               }
 
-              private void touchAt(int action, float px, float py, long start) {
-                  MotionEvent ev = MotionEvent.obtain(start, SystemClock.uptimeMillis(), action, px, py, 0);
-                  ev.setSource(InputDevice.SOURCE_TOUCHSCREEN);
-                  web.dispatchTouchEvent(ev);
-                  ev.recycle();
+              private void togglePanel() {
+                  panel.setVisibility(panel.getVisibility() == View.VISIBLE ? View.GONE : View.VISIBLE);
+                  web.requestFocus();
               }
 
-              private void pressKey(int code) {
+              private void showKey(int code) {
+                  keyLabel.setText("Key: " + KeyEvent.keyCodeToString(code));
+                  keyLabel.setVisibility(View.VISIBLE);
+                  keyLabel.removeCallbacks(hideLabel);
+                  keyLabel.postDelayed(hideLabel, 1500);
+              }
+
+              // ---------------- Keys ----------------
+
+              private void sendKey(int code) {
                   web.requestFocus();
                   web.dispatchKeyEvent(new KeyEvent(KeyEvent.ACTION_DOWN, code));
                   web.dispatchKeyEvent(new KeyEvent(KeyEvent.ACTION_UP, code));
               }
 
-              // ---- On-screen remote for testing on a phone ----
-
-              private int dp(int value) {
-                  return (int) (value * getResources().getDisplayMetrics().density);
+              private void handleBack() {
+                  String url = web.getUrl();
+                  if (url != null && url.contains("youtube.com/tv")) {
+                      // YouTube TV expects Escape as "back".
+                      sendKey(KeyEvent.KEYCODE_ESCAPE);
+                  } else if (web.canGoBack()) {
+                      web.goBack();
+                      return;
+                  }
+                  long now = System.currentTimeMillis();
+                  if (now - lastBack < 700) {          // double-press Back = exit app
+                      finish();
+                      return;
+                  }
+                  lastBack = now;
               }
 
-              private TextView padButton(String label) {
-                  TextView b = new TextView(this);
-                  b.setText(label);
-                  b.setTextSize(16);
-                  b.setTextColor(Color.WHITE);
-                  b.setBackgroundColor(0x99000000);
-                  b.setGravity(Gravity.CENTER);
-                  return b;
-              }
+              @Override
+              public boolean dispatchKeyEvent(KeyEvent e) {
+                  int k = e.getKeyCode();
 
-              private void place(View v, int column, int row) {
-                  FrameLayout.LayoutParams p = new FrameLayout.LayoutParams(dp(50), dp(50));
-                  p.leftMargin = dp(52) * column;
-                  p.topMargin = dp(52) * row;
-                  pad.addView(v, p);
-              }
+                  if (e.getAction() == KeyEvent.ACTION_DOWN && e.getRepeatCount() == 0) {
+                      showKey(k);
+                  }
 
-              /** A button that behaves like a real remote key, including holding it. */
-              private TextView keyButton(String label, final int code) {
-                  final TextView b = padButton(label);
-                  final long[] downTime = new long[1];
-                  final int[] repeat = new int[1];
-                  final Runnable repeater = new Runnable() {
-                      @Override
-                      public void run() {
-                          dispatchKeyEvent(new KeyEvent(downTime[0], SystemClock.uptimeMillis(),
-                              KeyEvent.ACTION_DOWN, code, ++repeat[0]));
-                          b.postDelayed(this, 150);
-                      }
-                  };
-                  b.setOnTouchListener((v, event) -> {
-                      int action = event.getActionMasked();
-                      if (action == MotionEvent.ACTION_DOWN) {
-                          downTime[0] = SystemClock.uptimeMillis();
-                          repeat[0] = 0;
-                          b.setBackgroundColor(0xCC4DA3FF);
-                          dispatchKeyEvent(new KeyEvent(downTime[0], downTime[0],
-                              KeyEvent.ACTION_DOWN, code, 0));
-                          b.postDelayed(repeater, 400);
-                      } else if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
-                          b.removeCallbacks(repeater);
-                          b.setBackgroundColor(0x99000000);
-                          dispatchKeyEvent(new KeyEvent(downTime[0], SystemClock.uptimeMillis(),
-                              KeyEvent.ACTION_UP, code, 0));
-                      }
+                  // Remote buttons that take a capture
+                  if (k == KeyEvent.KEYCODE_MENU || k == KeyEvent.KEYCODE_PROG_RED
+                          || k == KeyEvent.KEYCODE_INFO) {
+                      if (e.getAction() == KeyEvent.ACTION_UP) capture();
                       return true;
-                  });
-                  return b;
+                  }
+
+                  // Green button shows / hides the on-screen panel
+                  if (k == KeyEvent.KEYCODE_PROG_GREEN) {
+                      if (e.getAction() == KeyEvent.ACTION_UP) togglePanel();
+                      return true;
+                  }
+
+                  if (k == KeyEvent.KEYCODE_BACK) {
+                      if (e.getAction() == KeyEvent.ACTION_UP) handleBack();
+                      return true;
+                  }
+
+                  // D-pad, OK, everything else goes to the page normally.
+                  return super.dispatchKeyEvent(e);
               }
 
-              private void addPad() {
-                  pad = new FrameLayout(this);
-                  place(keyButton("BACK", KeyEvent.KEYCODE_BACK), 0, 0);
-                  place(keyButton("\u25B2", KeyEvent.KEYCODE_DPAD_UP), 1, 0);
-                  place(keyButton("MENU", KeyEvent.KEYCODE_MENU), 2, 0);
-                  place(keyButton("\u25C0", KeyEvent.KEYCODE_DPAD_LEFT), 0, 1);
-                  place(keyButton("OK", KeyEvent.KEYCODE_DPAD_CENTER), 1, 1);
-                  place(keyButton("\u25B6", KeyEvent.KEYCODE_DPAD_RIGHT), 2, 1);
-                  TextView capture = padButton("CAP");
-                  capture.setOnClickListener(v -> capture());
-                  place(capture, 0, 2);
-                  place(keyButton("\u25BC", KeyEvent.KEYCODE_DPAD_DOWN), 1, 2);
-                  TextView hide = padButton("HIDE");
-                  hide.setOnClickListener(v -> showPad(false));
-                  place(hide, 2, 2);
+              // ---------------- Capture ----------------
 
-                  FrameLayout.LayoutParams p = new FrameLayout.LayoutParams(
-                      dp(154), dp(154), Gravity.BOTTOM | Gravity.RIGHT);
-                  p.setMargins(0, 0, dp(8), dp(8));
-                  root.addView(pad, p);
-
-                  padShow = padButton("PAD");
-                  padShow.setOnClickListener(v -> showPad(true));
-                  FrameLayout.LayoutParams q = new FrameLayout.LayoutParams(
-                      dp(50), dp(50), Gravity.BOTTOM | Gravity.RIGHT);
-                  q.setMargins(0, 0, dp(8), dp(8));
-                  root.addView(padShow, q);
-                  showPad(true);
-              }
-
-              private void showPad(boolean show) {
-                  pad.setVisibility(show ? View.VISIBLE : View.GONE);
-                  padShow.setVisibility(show ? View.GONE : View.VISIBLE);
-              }
-
-              // ---- Menu, capture and lifecycle ----
-
-              private void showMenu() {
-                  String[] items = {
-                      "Home", "Reload", "Capture this page (text)", "Share or save captures", "Exit"
-                  };
-                  new AlertDialog.Builder(this)
-                      .setItems(items, (dialog, which) -> {
-                          if (which == 4) {
-                              finish();
-                              return;
-                          }
-                          if (web == null) return;
-                          if (which == 0) web.loadUrl(START_URL);
-                          if (which == 1) web.reload();
-                          if (which == 2) capture();
-                          if (which == 3) showCaptures();
-                      })
-                      .show();
+              private void toast(String m) {
+                  Toast.makeText(this, m, Toast.LENGTH_LONG).show();
               }
 
               private void capture() {
-                  if (web == null) return;
-                  web.evaluateJavascript(readAsset("capture.js"), result -> {
-                      String text;
-                      try {
-                          text = new JSONArray("[" + result + "]").getString(0);
-                      } catch (Exception ex) {
-                          text = "";
-                      }
-                      if (text.isEmpty() || isFinishing()) {
-                          toast("Nothing captured. Sign in and open a Photos page first.");
-                          return;
-                      }
-                      if (captures.size() >= 10) captures.remove(0);
-                      captures.add(text);
-                      showCaptures();
-                  });
-              }
-
-              private String allCaptures() {
-                  StringBuilder b = new StringBuilder();
-                  for (String c : captures) b.append(c).append("\n\n");
-                  return b.toString();
-              }
-
-              private void showCaptures() {
-                  if (captures.isEmpty()) {
-                      toast("No captures yet. Press CAP first.");
-                      return;
-                  }
-                  new AlertDialog.Builder(this)
-                      .setTitle("Pages captured: " + captures.size())
-                      .setMessage("Open the next page and press CAP again, or send the text now.")
-                      .setPositiveButton("Share", (d, w) -> share())
-                      .setNeutralButton("Save file", (d, w) -> save())
-                      .setNegativeButton("Next page", null)
-                      .show();
-              }
-
-              private void share() {
-                  String text = allCaptures();
-                  ClipboardManager clipboard = (ClipboardManager) getSystemService(CLIPBOARD_SERVICE);
-                  clipboard.setPrimaryClip(ClipData.newPlainText("Photos UI", text));
-                  Intent send = new Intent(Intent.ACTION_SEND);
-                  send.setType("text/plain");
-                  send.putExtra(Intent.EXTRA_TEXT, text);
+                  if (web.getWidth() == 0 || web.getHeight() == 0) return;
                   try {
-                      startActivity(Intent.createChooser(send, "Share UI text"));
-                  } catch (Exception ex) {
-                      toast("Sharing is not available. Use Save file.");
-                  }
-              }
+                      Bitmap bmp = Bitmap.createBitmap(
+                              web.getWidth(), web.getHeight(), Bitmap.Config.ARGB_8888);
+                      web.draw(new Canvas(bmp));       // page only, panel is not included
 
-              private void save() {
-                  String name = "photos-ui-" + System.currentTimeMillis() + ".txt";
-                  try {
-                      byte[] data = allCaptures().getBytes("UTF-8");
-                      if (Build.VERSION.SDK_INT >= 29) {
-                          ContentValues values = new ContentValues();
-                          values.put(MediaStore.Downloads.DISPLAY_NAME, name);
-                          values.put(MediaStore.Downloads.MIME_TYPE, "text/plain");
-                          Uri uri = getContentResolver()
-                              .insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values);
-                          try (OutputStream out = getContentResolver().openOutputStream(uri)) {
-                              out.write(data);
-                          }
-                          toast("Saved in Downloads: " + name);
-                      } else {
-                          File file = new File(getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS), name);
-                          try (OutputStream out = new FileOutputStream(file)) {
-                              out.write(data);
-                          }
-                          toast("Saved: " + file.getAbsolutePath());
+                      String name = "capture_"
+                              + new SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(new Date())
+                              + ".png";
+
+                      File dir = getExternalFilesDir(Environment.DIRECTORY_PICTURES);
+                      if (dir == null) { toast("Capture failed: no storage"); return; }
+                      dir.mkdirs();
+                      File f = new File(dir, name);
+                      try (FileOutputStream o = new FileOutputStream(f)) {
+                          bmp.compress(Bitmap.CompressFormat.PNG, 100, o);
                       }
+
+                      if (Build.VERSION.SDK_INT >= 29) saveToGallery(bmp, name);
+
+                      toast("Saved: " + f.getAbsolutePath());
+                      share(f);
                   } catch (Exception ex) {
-                      toast("Could not save the file.");
+                      toast("Capture failed: " + ex);
                   }
               }
 
-              private String readAsset(String name) {
-                  try (InputStream in = getAssets().open(name)) {
-                      ByteArrayOutputStream out = new ByteArrayOutputStream();
-                      byte[] buf = new byte[4096];
-                      int n;
-                      while ((n = in.read(buf)) > 0) out.write(buf, 0, n);
-                      return out.toString("UTF-8");
-                  } catch (Exception ex) {
-                      return "";
-                  }
+              @TargetApi(29)
+              private void saveToGallery(Bitmap bmp, String name) {
+                  try {
+                      ContentValues v = new ContentValues();
+                      v.put(MediaStore.MediaColumns.DISPLAY_NAME, name);
+                      v.put(MediaStore.MediaColumns.MIME_TYPE, "image/png");
+                      v.put(MediaStore.MediaColumns.RELATIVE_PATH, "Pictures/TVCapture");
+                      Uri u = getContentResolver().insert(
+                              MediaStore.Images.Media.EXTERNAL_CONTENT_URI, v);
+                      if (u == null) return;
+                      try (OutputStream o = getContentResolver().openOutputStream(u)) {
+                          if (o != null) bmp.compress(Bitmap.CompressFormat.PNG, 100, o);
+                      }
+                  } catch (Exception ignored) { }
               }
 
-              private void exitFullscreen() {
-                  if (fullscreenView == null) return;
-                  root.removeView(fullscreenView);
-                  fullscreenView = null;
-                  WebChromeClient.CustomViewCallback callback = fullscreenCallback;
-                  fullscreenCallback = null;
-                  if (callback != null) callback.onCustomViewHidden();
-                  if (web != null) web.requestFocus();
+              private void share(File f) {
+                  try {
+                      Uri uri = FileProvider.getUriForFile(
+                              this, getPackageName() + ".fileprovider", f);
+                      Intent i = new Intent(Intent.ACTION_SEND);
+                      i.setType("image/png");
+                      i.putExtra(Intent.EXTRA_STREAM, uri);
+                      i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                      startActivity(Intent.createChooser(i, "Share capture"));
+                  } catch (ActivityNotFoundException ex) {
+                      toast("No share app on this TV. File saved, see path above.");
+                  } catch (Exception ignored) { }
               }
 
-              private void toast(String text) {
-                  if (lastToast != null) lastToast.cancel();
-                  lastToast = Toast.makeText(this, text, Toast.LENGTH_SHORT);
-                  lastToast.show();
-              }
+              // ---------------- Lifecycle ----------------
+
+              private String readyDummy() { return ""; }
 
               @Override
-              public void onWindowFocusChanged(boolean hasFocus) {
-                  super.onWindowFocusChanged(hasFocus);
-                  if (!hasFocus) okHeld = false; // key releases can get lost behind menus
-              }
-
-              @Override
-              protected void onSaveInstanceState(Bundle out) {
-                  super.onSaveInstanceState(out);
-                  out.putString("url", lastUrl);
+              protected void onSaveInstanceState(Bundle outState) {
+                  super.onSaveInstanceState(outState);
+                  web.saveState(outState);
               }
 
               @Override
               protected void onResume() {
                   super.onResume();
-                  if (web != null) {
-                      web.onResume();
-                      web.resumeTimers();
-                  }
+                  web.onResume();
+                  web.resumeTimers();
               }
 
               @Override
               protected void onPause() {
-                  if (web != null) web.onPause();
                   CookieManager.getInstance().flush();
+                  web.onPause();
                   super.onPause();
               }
 
               @Override
               protected void onDestroy() {
                   if (web != null) {
-                      root.removeView(web);
+                      ViewGroup p = (ViewGroup) web.getParent();
+                      if (p != null) p.removeView(web);
                       web.destroy();
-                      web = null;
                   }
                   super.onDestroy();
               }
@@ -1146,7 +565,7 @@ jobs:
             echo "::warning::No KEYSTORE_BASE64 secret set. Using a throwaway key: this APK cannot be installed over a previous build signed with a different key (uninstall first)."
             keytool -genkeypair -v -keystore "$KS" -storepass android -keypass android \
               -alias key -keyalg RSA -keysize 2048 -validity 10000 \
-              -dname "CN=Photos, O=Local, C=US"
+              -dname "CN=YtAdBlockTv, O=Local, C=US"
             echo "KEYSTORE_PASSWORD=android" >> "$GITHUB_ENV"
             echo "KEY_ALIAS=key" >> "$GITHUB_ENV"
             echo "KEY_PASSWORD=android" >> "$GITHUB_ENV"
@@ -1159,17 +578,17 @@ jobs:
       - name: Collect APK
         run: |
           mkdir -p dist
-          cp _android/app/build/outputs/apk/release/app-release.apk dist/Photos.apk
+          cp _android/app/build/outputs/apk/release/app-release.apk dist/TV-WebView-Capture.apk
           ls -l dist
 
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
         with:
-          name: Photos-apk
-          path: dist/Photos.apk
+          name: TV-WebView-Capture-apk
+          path: dist/TV-WebView-Capture.apk
 
       - name: Publish GitHub release (tags only)
         if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
-          files: dist/Photos.apk
+          files: dist/TV-WebView-Capture.apk
