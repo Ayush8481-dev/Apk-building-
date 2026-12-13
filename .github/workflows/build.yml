@@ -1,722 +1,462 @@
-name: Build Photos TV APK
+name: Build YouTube AdBlock TV APK
 
-# Put this file at .github/workflows/build-apk.yml
-# It creates the whole Android TV project by itself. No other files are needed.
+# Self-contained: no other files needed in the repo.
+# Generates a tiny Android TV app (WebView -> youtube.com/tv, original YouTube UI)
+# and injects ONLY an ad-data stripper (technique from TizenTube's ad blocker, GPL-3.0).
 
 on:
   workflow_dispatch:
   push:
-    paths:
-      - ".github/workflows/build-apk.yml"
+    tags:
+      - 'v*'
 
 permissions:
-  contents: read
+  contents: write
 
 jobs:
   build:
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
-      - name: Set up Java
-        uses: actions/setup-java@v6
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
         with:
           distribution: temurin
-          java-version: "17"
+          java-version: '17'
 
       - name: Set up Gradle
-        uses: gradle/actions/setup-gradle@v5
+        uses: gradle/actions/setup-gradle@v4
         with:
-          gradle-version: "8.9"
+          gradle-version: '8.9'
 
-      - name: Create project
+      - name: Accept Android SDK licenses
+        run: yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null || true
+
+      - name: Generate Android project
         run: |
-          mkdir -p app/src/main/java/app/phototv app/src/main/res/drawable
+          P="$GITHUB_WORKSPACE/_android"
+          J="$P/app/src/main/java/com/local/ytadblock/tv"
+          mkdir -p "$J" "$P/app/src/main/assets" "$P/app/src/main/res/drawable"
 
-          cat > settings.gradle <<'EOF'
+          cat > "$P/settings.gradle" <<'EOF'
           pluginManagement {
-              repositories { google(); mavenCentral(); gradlePluginPortal() }
+              repositories {
+                  google()
+                  mavenCentral()
+                  gradlePluginPortal()
+              }
           }
           dependencyResolutionManagement {
-              repositories { google(); mavenCentral() }
+              repositories {
+                  google()
+                  mavenCentral()
+              }
           }
-          rootProject.name = "PhotosTV"
-          include ":app"
+          rootProject.name = "YtAdBlockTv"
+          include ':app'
           EOF
 
-          cat > app/build.gradle <<'EOF'
+          cat > "$P/build.gradle" <<'EOF'
           plugins {
-              id "com.android.application" version "8.7.3"
+              id 'com.android.application' version '8.5.2' apply false
           }
+          EOF
+
+          cat > "$P/gradle.properties" <<'EOF'
+          org.gradle.jvmargs=-Xmx2g -Dfile.encoding=UTF-8
+          android.useAndroidX=true
+          android.nonTransitiveRClass=true
+          EOF
+
+          cat > "$P/app/build.gradle" <<'EOF'
+          plugins {
+              id 'com.android.application'
+          }
+
           android {
-              namespace "app.phototv"
-              compileSdk 35
+              namespace 'com.local.ytadblock.tv'
+              compileSdk 34
+
               defaultConfig {
-                  applicationId "app.phototv"
-                  minSdk 23
-                  targetSdk 35
-                  versionCode 2
-                  versionName "1.1"
+                  applicationId 'com.local.ytadblock.tv'
+                  minSdk 21
+                  targetSdk 34
+                  versionCode Integer.parseInt(System.getenv("GITHUB_RUN_NUMBER") ?: "1")
+                  versionName "1.0." + (System.getenv("GITHUB_RUN_NUMBER") ?: "1")
               }
+
+              signingConfigs {
+                  release {
+                      storeFile file(System.getenv("KEYSTORE_PATH") ?: "release.jks")
+                      storePassword System.getenv("KEYSTORE_PASSWORD") ?: "android"
+                      keyAlias System.getenv("KEY_ALIAS") ?: "key"
+                      keyPassword System.getenv("KEY_PASSWORD") ?: "android"
+                  }
+              }
+
+              buildTypes {
+                  release {
+                      minifyEnabled false
+                      signingConfig signingConfigs.release
+                  }
+              }
+
               compileOptions {
                   sourceCompatibility JavaVersion.VERSION_17
                   targetCompatibility JavaVersion.VERSION_17
               }
           }
+
+          dependencies {
+              implementation 'androidx.webkit:webkit:1.11.0'
+          }
           EOF
 
-          cat > app/src/main/AndroidManifest.xml <<'EOF'
+          cat > "$P/app/src/main/AndroidManifest.xml" <<'EOF'
           <?xml version="1.0" encoding="utf-8"?>
           <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
               <uses-permission android:name="android.permission.INTERNET" />
-              <uses-feature android:name="android.software.leanback" android:required="true" />
+              <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+
+              <uses-feature android:name="android.software.leanback" android:required="false" />
               <uses-feature android:name="android.hardware.touchscreen" android:required="false" />
 
               <application
-                  android:label="Photos TV"
-                  android:icon="@drawable/icon"
-                  android:banner="@drawable/banner"
                   android:allowBackup="false"
+                  android:label="YouTube AdBlock"
+                  android:icon="@drawable/ic_launcher"
+                  android:banner="@drawable/banner"
+                  android:hardwareAccelerated="true"
                   android:usesCleartextTraffic="false"
-                  android:theme="@android:style/Theme.Black.NoTitleBar.Fullscreen">
+                  android:theme="@android:style/Theme.NoTitleBar.Fullscreen">
+
                   <activity
                       android:name=".MainActivity"
                       android:exported="true"
-                      android:screenOrientation="landscape"
-                      android:windowSoftInputMode="adjustPan"
-                      android:configChanges="keyboard|keyboardHidden|navigation|orientation|screenSize|screenLayout|smallestScreenSize|uiMode|density|fontScale|locale|layoutDirection|touchscreen|colorMode">
+                      android:launchMode="singleTask"
+                      android:configChanges="orientation|screenSize|keyboard|keyboardHidden|navigation|uiMode|screenLayout|smallestScreenSize|layoutDirection">
                       <intent-filter>
                           <action android:name="android.intent.action.MAIN" />
                           <category android:name="android.intent.category.LEANBACK_LAUNCHER" />
+                      </intent-filter>
+                      <intent-filter>
+                          <action android:name="android.intent.action.MAIN" />
+                          <category android:name="android.intent.category.LAUNCHER" />
                       </intent-filter>
                   </activity>
               </application>
           </manifest>
           EOF
 
-          cat > app/src/main/res/drawable/icon.xml <<'EOF'
+          cat > "$P/app/src/main/res/drawable/ic_launcher.xml" <<'EOF'
+          <?xml version="1.0" encoding="utf-8"?>
           <vector xmlns:android="http://schemas.android.com/apk/res/android"
               android:width="96dp" android:height="96dp"
               android:viewportWidth="96" android:viewportHeight="96">
-              <path android:fillColor="#1F2A44" android:pathData="M0,0h96v96h-96z" />
-              <path android:fillColor="#FFC857" android:pathData="M66,18a10,10 0,1 0,0.1 0z" />
-              <path android:fillColor="#5BC0BE" android:pathData="M8,78L36,38L56,66L66,54L88,78Z" />
+              <path android:fillColor="#FF0000" android:pathData="M0,0h96v96h-96z" />
+              <path android:fillColor="#FFFFFF" android:pathData="M38,28L38,68L70,48z" />
           </vector>
           EOF
 
-          cat > app/src/main/res/drawable/banner.xml <<'EOF'
+          cat > "$P/app/src/main/res/drawable/banner.xml" <<'EOF'
+          <?xml version="1.0" encoding="utf-8"?>
           <vector xmlns:android="http://schemas.android.com/apk/res/android"
               android:width="320dp" android:height="180dp"
               android:viewportWidth="320" android:viewportHeight="180">
-              <path android:fillColor="#1F2A44" android:pathData="M0,0h320v180h-320z" />
-              <path android:fillColor="#FFC857" android:pathData="M230,36a18,18 0,1 0,0.1 0z" />
-              <path android:fillColor="#5BC0BE" android:pathData="M50,148L125,52L180,122L208,92L270,148Z" />
+              <path android:fillColor="#0F0F0F" android:pathData="M0,0h320v180h-320z" />
+              <path android:fillColor="#FF0000" android:pathData="M120,60h80a16,16 0 0 1 16,16v28a16,16 0 0 1 -16,16h-80a16,16 0 0 1 -16,-16v-28a16,16 0 0 1 16,-16z" />
+              <path android:fillColor="#FFFFFF" android:pathData="M150,78L150,102L174,90z" />
           </vector>
           EOF
 
-          cat > app/src/main/java/app/phototv/CursorView.java <<'EOF'
-          package app.phototv;
+          # ---- The ONLY injected script: strips ad data from YouTube responses ----
+          cat > "$P/app/src/main/assets/adblock.js" <<'EOF'
+          (function () {
+            if (window.__ytAdBlockMin) return;
+            window.__ytAdBlockMin = true;
 
-          import android.content.Context;
-          import android.graphics.Canvas;
-          import android.graphics.Color;
-          import android.graphics.Paint;
-          import android.graphics.Path;
-          import android.view.View;
+            function prune(r) {
+              try {
+                if (!r || typeof r !== 'object' || Array.isArray(r)) return r;
 
-          /** On-screen pointer. Its tip is the top-left corner of the view. */
-          public class CursorView extends View {
-              private final Paint fill = new Paint(Paint.ANTI_ALIAS_FLAG);
-              private final Paint line = new Paint(Paint.ANTI_ALIAS_FLAG);
-              private final Path arrow = new Path();
+                if (r.adPlacements) r.adPlacements = [];
+                if (r.playerAds) r.playerAds = false;
+                if (r.adSlots) r.adSlots = [];
 
-              public CursorView(Context context) {
-                  super(context);
-                  float d = getResources().getDisplayMetrics().density;
-                  fill.setColor(Color.WHITE);
-                  line.setColor(Color.BLACK);
-                  line.setStyle(Paint.Style.STROKE);
-                  line.setStrokeWidth(2 * d);
-                  arrow.moveTo(d, d);
-                  arrow.lineTo(d, 22 * d);
-                  arrow.lineTo(7 * d, 17 * d);
-                  arrow.lineTo(11 * d, 26 * d);
-                  arrow.lineTo(15 * d, 24 * d);
-                  arrow.lineTo(11 * d, 16 * d);
-                  arrow.lineTo(18 * d, 16 * d);
-                  arrow.close();
-              }
+                var shelves = r.contents && r.contents.tvBrowseRenderer &&
+                  r.contents.tvBrowseRenderer.content &&
+                  r.contents.tvBrowseRenderer.content.tvSurfaceContentRenderer &&
+                  r.contents.tvBrowseRenderer.content.tvSurfaceContentRenderer.content &&
+                  r.contents.tvBrowseRenderer.content.tvSurfaceContentRenderer.content.sectionListRenderer &&
+                  r.contents.tvBrowseRenderer.content.tvSurfaceContentRenderer.content.sectionListRenderer.contents;
+                if (Array.isArray(shelves)) {
+                  var list = r.contents.tvBrowseRenderer.content.tvSurfaceContentRenderer.content.sectionListRenderer;
+                  list.contents = shelves.filter(function (s) { return !s.adSlotRenderer; });
+                  list.contents.forEach(function (s) {
+                    var h = s.shelfRenderer && s.shelfRenderer.content &&
+                      s.shelfRenderer.content.horizontalListRenderer;
+                    if (h && Array.isArray(h.items)) {
+                      h.items = h.items.filter(function (i) { return !i.adSlotRenderer; });
+                    }
+                  });
+                }
 
-              @Override
-              protected void onDraw(Canvas canvas) {
-                  canvas.drawPath(arrow, fill);
-                  canvas.drawPath(arrow, line);
-              }
-          }
+                if (Array.isArray(r.entries)) {
+                  r.entries = r.entries.filter(function (e) {
+                    return !(e && e.command && e.command.reelWatchEndpoint &&
+                      e.command.reelWatchEndpoint.adClientParams &&
+                      e.command.reelWatchEndpoint.adClientParams.isAd);
+                  });
+                }
+              } catch (e) { /* never break the page */ }
+              return r;
+            }
+
+            var origParse = JSON.parse;
+            JSON.parse = function () {
+              return prune(origParse.apply(this, arguments));
+            };
+
+            if (window.Response && Response.prototype.json) {
+              var origJson = Response.prototype.json;
+              Response.prototype.json = function () {
+                return origJson.apply(this, arguments).then(prune);
+              };
+            }
+
+            var origStringify = JSON.stringify;
+            JSON.stringify = function (value, replacer, space) {
+              try {
+                var ctx = value && value.playbackContext && value.playbackContext.contentPlaybackContext;
+                if (ctx && !ctx.isInlinePlaybackNoAd) {
+                  var copy = origParse(origStringify(value));
+                  copy.playbackContext.contentPlaybackContext.isInlinePlaybackNoAd = true;
+                  return origStringify.call(this, copy, replacer, space);
+                }
+              } catch (e) { /* fall through */ }
+              return origStringify.call(this, value, replacer, space);
+            };
+
+            // YouTube TV keeps its own JSON reference in window._yttv; point it at ours.
+            window.addEventListener('load', function () {
+              try {
+                var y = window._yttv;
+                if (y) for (var k in y) {
+                  if (y[k] && y[k].JSON && y[k].JSON.parse) y[k].JSON.parse = JSON.parse;
+                }
+              } catch (e) { }
+            });
+          })();
           EOF
 
-          cat > app/src/main/java/app/phototv/MainActivity.java <<'EOF'
-          package app.phototv;
+          cat > "$J/MainActivity.java" <<'EOF'
+          package com.local.ytadblock.tv;
 
+          import android.annotation.SuppressLint;
           import android.app.Activity;
-          import android.app.AlertDialog;
-          import android.content.SharedPreferences;
-          import android.net.Uri;
-          import android.os.Build;
+          import android.graphics.Bitmap;
+          import android.graphics.Color;
           import android.os.Bundle;
-          import android.os.SystemClock;
-          import android.util.Log;
-          import android.view.Choreographer;
-          import android.view.InputDevice;
           import android.view.KeyEvent;
-          import android.view.MotionEvent;
-          import android.view.View;
+          import android.view.ViewGroup;
           import android.view.WindowManager;
           import android.webkit.CookieManager;
-          import android.webkit.RenderProcessGoneDetail;
           import android.webkit.WebChromeClient;
-          import android.webkit.WebResourceError;
           import android.webkit.WebResourceRequest;
           import android.webkit.WebSettings;
           import android.webkit.WebView;
           import android.webkit.WebViewClient;
-          import android.widget.FrameLayout;
-          import android.widget.Toast;
 
-          import java.util.regex.Matcher;
-          import java.util.regex.Pattern;
+          import androidx.webkit.WebViewCompat;
+          import androidx.webkit.WebViewFeature;
 
-          public class MainActivity extends Activity implements Choreographer.FrameCallback {
-              private static final String HOME_URL = "https://photos.google.com/";
-              private static final Pattern ALLOWED_HOST = Pattern.compile(
-                  "(^|.*\\.)(google\\.[a-z]{2,3}(\\.[a-z]{2})?|googleusercontent\\.com|youtube\\.com)$");
-              private static final float[] SPEEDS = { 0.6f, 1f, 1.5f };
-              private static final String[] SPEED_NAMES = { "slow", "normal", "fast" };
+          import java.io.ByteArrayOutputStream;
+          import java.io.InputStream;
+          import java.util.Collections;
 
-              private FrameLayout root;
+          public class MainActivity extends Activity {
+
+              private static final String START_URL = "https://photos.google.com/login";
+
+              // TV-style user agent so youtube.com serves the original TV (leanback) interface.
+              // If you ever get the desktop site or an "unsupported browser" page, change this.
+              private static final String TV_UA =
+                      "Mozilla/5.0 (SMART-TV; LINUX; Tizen 6.5) AppleWebKit/537.36 (KHTML, like Gecko) "
+                              + "85.0.4183.93/6.5 TV Safari/537.36";
+
               private WebView web;
-              private CursorView cursor;
-              private View fullscreenView;
-              private WebChromeClient.CustomViewCallback fullscreenCallback;
-              private SharedPreferences prefs;
-              private Toast lastToast;
+              private String adblockJs = "";
+              private boolean scriptAtDocumentStart = false;
+              private long lastBack = 0;
 
-              private float x = -1, y = -1, density;
-              private boolean cursorMode = true;
-              private boolean inViewer;
-              private boolean pressing;
-              private long pressStart;
-
-              // Held arrow keys: left, right, up, down
-              private final boolean[] held = new boolean[4];
-              private boolean moving;
-              private long holdStart, lastFrame, lastScroll;
-              private int speed = 1;
-
-              private boolean backPressed, backLongHandled;
-              private long lastExitPress, lastRendererDeath;
-              private int rendererDeaths;
-              private String lastUrl = HOME_URL;
-
+              @SuppressLint("SetJavaScriptEnabled")
               @Override
-              protected void onCreate(Bundle state) {
-                  super.onCreate(state);
-                  prefs = getSharedPreferences("app", MODE_PRIVATE);
-                  installCrashRecorder();
-
+              protected void onCreate(Bundle savedInstanceState) {
+                  super.onCreate(savedInstanceState);
                   getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
-                  density = getResources().getDisplayMetrics().density;
-                  speed = Math.max(0, Math.min(prefs.getInt("speed", 1), SPEEDS.length - 1));
 
-                  root = new FrameLayout(this);
-                  cursor = new CursorView(this);
-                  int size = (int) (28 * density);
-                  root.addView(cursor, new FrameLayout.LayoutParams(size, size));
-                  setContentView(root);
+                  adblockJs = readAsset("adblock.js");
 
-                  if (state != null) lastUrl = state.getString("url", HOME_URL);
-                  startWeb(lastUrl);
-
-                  root.post(() -> {
-                      x = root.getWidth() / 2f;
-                      y = root.getHeight() / 2f;
-                      placeCursor();
-                  });
-
-                  String crash = prefs.getString("crash", null);
-                  if (crash != null) {
-                      prefs.edit().remove("crash").apply();
-                      new AlertDialog.Builder(this)
-                          .setTitle("The app crashed last time. Take a photo of this:")
-                          .setMessage(crash)
-                          .setPositiveButton("OK", null)
-                          .show();
-                  } else {
-                      toast("OK = click. Hold BACK or press MENU for options.");
-                  }
-              }
-
-              private void installCrashRecorder() {
-                  Thread.UncaughtExceptionHandler old = Thread.getDefaultUncaughtExceptionHandler();
-                  if (old instanceof Recorder) old = ((Recorder) old).next;
-                  Thread.setDefaultUncaughtExceptionHandler(new Recorder(prefs, old));
-              }
-
-              private static final class Recorder implements Thread.UncaughtExceptionHandler {
-                  final SharedPreferences prefs;
-                  final Thread.UncaughtExceptionHandler next;
-
-                  Recorder(SharedPreferences prefs, Thread.UncaughtExceptionHandler next) {
-                      this.prefs = prefs;
-                      this.next = next;
-                  }
-
-                  @Override
-                  public void uncaughtException(Thread t, Throwable e) {
-                      String text = Log.getStackTraceString(e);
-                      if (text.length() > 1500) text = text.substring(0, 1500);
-                      prefs.edit().putString("crash", text).commit();
-                      if (next != null) next.uncaughtException(t, e);
-                  }
-              }
-
-              /** Desktop Chrome on Windows, with the same major version as this TV's WebView. */
-              private String windowsUserAgent() {
-                  Matcher m = Pattern.compile("Chrome/(\\d+)").matcher(WebSettings.getDefaultUserAgent(this));
-                  String major = m.find() ? m.group(1) : "130";
-                  return "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
-                      + "(KHTML, like Gecko) Chrome/" + major + ".0.0.0 Safari/537.36";
-              }
-
-              private void startWeb(String url) {
                   web = new WebView(this);
-                  root.addView(web, 0, new FrameLayout.LayoutParams(-1, -1));
+                  web.setBackgroundColor(Color.BLACK);
+                  setContentView(web, new ViewGroup.LayoutParams(
+                          ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
 
                   WebSettings s = web.getSettings();
-                  s.setUserAgentString(windowsUserAgent());
                   s.setJavaScriptEnabled(true);
                   s.setDomStorageEnabled(true);
-                  s.setUseWideViewPort(true);
-                  s.setLoadWithOverviewMode(true);
                   s.setMediaPlaybackRequiresUserGesture(false);
-                  s.setAllowFileAccess(false);
-                  s.setAllowContentAccess(false);
+                  s.setUserAgentString(TV_UA);
+                  s.setLoadWithOverviewMode(true);
+                  s.setUseWideViewPort(true);
 
-                  CookieManager.getInstance().setAcceptCookie(true);
-                  CookieManager.getInstance().setAcceptThirdPartyCookies(web, true);
+                  CookieManager cm = CookieManager.getInstance();
+                  cm.setAcceptCookie(true);
+                  cm.setAcceptThirdPartyCookies(web, true);
 
-                  // Ask Android not to kill the page process first when memory is low
-                  if (Build.VERSION.SDK_INT >= 26) {
-                      web.setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_IMPORTANT, false);
+                  // Preferred: run before any page script so nothing can capture JSON.parse first.
+                  if (!adblockJs.isEmpty()
+                          && WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
+                      WebViewCompat.addDocumentStartJavaScript(
+                              web, adblockJs, Collections.singleton("https://*.youtube.com"));
+                      scriptAtDocumentStart = true;
                   }
 
+                  web.setWebChromeClient(new WebChromeClient());
                   web.setWebViewClient(new WebViewClient() {
                       @Override
                       public boolean shouldOverrideUrlLoading(WebView v, WebResourceRequest r) {
-                          Uri u = r.getUrl();
-                          boolean ok = "https".equals(u.getScheme()) && u.getHost() != null
-                              && ALLOWED_HOST.matcher(u.getHost()).matches();
-                          return !ok; // block everything outside Google
+                          String scheme = r.getUrl().getScheme();
+                          // true = block. Only http(s) stays inside the app.
+                          return !("https".equals(scheme) || "http".equals(scheme));
                       }
 
                       @Override
-                      public void doUpdateVisitedHistory(WebView v, String newUrl, boolean isReload) {
-                          lastUrl = newUrl;
-                          // Single photo open: arrows go to the page. Back in the grid: pointer.
-                          boolean viewer = newUrl.startsWith(HOME_URL) && newUrl.contains("/photo/");
-                          if (viewer != inViewer) {
-                              inViewer = viewer;
-                              setCursorMode(!viewer);
+                      public void onPageStarted(WebView v, String url, Bitmap favicon) {
+                          // Fallback for old WebView versions without document-start scripts.
+                          if (!scriptAtDocumentStart && !adblockJs.isEmpty()) {
+                              v.evaluateJavascript(adblockJs, null);
                           }
                       }
 
                       @Override
-                      public void onReceivedError(WebView v, WebResourceRequest r, WebResourceError e) {
-                          if (r.isForMainFrame()) toast("Could not load. Check internet, then MENU > Reload.");
-                      }
-
-                      @Override
-                      public boolean onRenderProcessGone(WebView v, RenderProcessGoneDetail d) {
-                          if (v == web) restartWeb(d.didCrash());
-                          return true; // handled, so the app stays open
+                      public boolean onRenderProcessGone(WebView v,
+                                                         android.webkit.RenderProcessGoneDetail d) {
+                          recreate();
+                          return true;
                       }
                   });
 
-                  web.setWebChromeClient(new WebChromeClient() {
-                      @Override
-                      public void onShowCustomView(View view, CustomViewCallback callback) {
-                          if (fullscreenView != null) {
-                              callback.onCustomViewHidden();
-                              return;
-                          }
-                          stopMoving();
-                          fullscreenView = view;
-                          fullscreenCallback = callback;
-                          root.addView(view, new FrameLayout.LayoutParams(-1, -1));
-                          cursor.setVisibility(View.GONE);
-                      }
-
-                      @Override
-                      public void onHideCustomView() {
-                          exitFullscreen();
-                      }
-                  });
-
-                  web.loadUrl(url);
+                  if (savedInstanceState != null) {
+                      web.restoreState(savedInstanceState);
+                  } else {
+                      web.loadUrl(START_URL);
+                  }
                   web.requestFocus();
               }
 
-              private void restartWeb(boolean crashed) {
-                  stopMoving();
-                  pressing = false;
-                  if (fullscreenView != null) {
-                      root.removeView(fullscreenView);
-                      fullscreenView = null;
-                      fullscreenCallback = null;
+              private String readAsset(String name) {
+                  try (InputStream in = getAssets().open(name)) {
+                      ByteArrayOutputStream out = new ByteArrayOutputStream();
+                      byte[] buf = new byte[4096];
+                      int n;
+                      while ((n = in.read(buf)) > 0) out.write(buf, 0, n);
+                      return out.toString("UTF-8");
+                  } catch (Exception e) {
+                      return "";
                   }
-                  root.removeView(web);
-                  web.destroy();
-                  web = null;
-
-                  long now = SystemClock.uptimeMillis();
-                  rendererDeaths = now - lastRendererDeath < 60000 ? rendererDeaths + 1 : 1;
-                  lastRendererDeath = now;
-                  if (rendererDeaths > 3) {
-                      toast("The page keeps crashing. Restart the TV or update Android System WebView.");
-                      finish();
-                      return;
-                  }
-                  toast(crashed ? "Page crashed. Reloading." : "TV ran low on memory. Reloading.");
-                  // A second failure goes to the home page, in case one heavy page causes it
-                  final String url = rendererDeaths > 1 ? HOME_URL : lastUrl;
-                  inViewer = false;
-                  setCursorMode(true);
-                  root.postDelayed(() -> {
-                      if (!isDestroyed() && !isFinishing() && web == null) startWeb(url);
-                  }, 500);
               }
 
               @Override
-              public boolean dispatchKeyEvent(KeyEvent e) {
-                  if (web == null) return super.dispatchKeyEvent(e);
-                  int code = e.getKeyCode();
-                  boolean down = e.getAction() == KeyEvent.ACTION_DOWN;
-                  boolean first = down && e.getRepeatCount() == 0;
-
-                  if (code == KeyEvent.KEYCODE_BACK) {
-                      handleBack(e);
+              public boolean onKeyDown(int keyCode, KeyEvent event) {
+                  if (keyCode == KeyEvent.KEYCODE_BACK) {
+                      long now = System.currentTimeMillis();
+                      if (now - lastBack < 700) {      // double-press Back = exit app
+                          finish();
+                          return true;
+                      }
+                      lastBack = now;
+                      // YouTube TV expects Escape (keyCode 27) as "back".
+                      web.dispatchKeyEvent(new KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_ESCAPE));
+                      web.dispatchKeyEvent(new KeyEvent(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_ESCAPE));
                       return true;
                   }
-                  if (fullscreenView != null) return super.dispatchKeyEvent(e);
-
-                  switch (code) {
-                      case KeyEvent.KEYCODE_MENU:
-                          if (first) showMenu();
-                          return true;
-                      case KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE:
-                          if (first) setCursorMode(!cursorMode);
-                          return true;
-                      case KeyEvent.KEYCODE_MEDIA_REWIND:
-                      case KeyEvent.KEYCODE_MEDIA_PREVIOUS:
-                          sendKey(e, KeyEvent.KEYCODE_DPAD_LEFT);
-                          return true;
-                      case KeyEvent.KEYCODE_MEDIA_FAST_FORWARD:
-                      case KeyEvent.KEYCODE_MEDIA_NEXT:
-                          sendKey(e, KeyEvent.KEYCODE_DPAD_RIGHT);
-                          return true;
-                      case KeyEvent.KEYCODE_CHANNEL_UP:
-                      case KeyEvent.KEYCODE_PAGE_UP:
-                          if (down) scroll(3f);
-                          return true;
-                      case KeyEvent.KEYCODE_CHANNEL_DOWN:
-                      case KeyEvent.KEYCODE_PAGE_DOWN:
-                          if (down) scroll(-3f);
-                          return true;
-                      default:
-                          break;
-                  }
-
-                  boolean ok = code == KeyEvent.KEYCODE_DPAD_CENTER
-                      || code == KeyEvent.KEYCODE_ENTER
-                      || code == KeyEvent.KEYCODE_NUMPAD_ENTER
-                      || code == KeyEvent.KEYCODE_BUTTON_A;
-
-                  if (!cursorMode) {
-                      if (ok) {
-                          sendKey(e, KeyEvent.KEYCODE_ENTER);
-                          return true;
-                      }
-                      return super.dispatchKeyEvent(e);
-                  }
-
-                  if (ok) {
-                      if (first && !pressing) {
-                          stopMoving();
-                          pressing = true;
-                          pressStart = SystemClock.uptimeMillis();
-                          touch(MotionEvent.ACTION_DOWN);
-                      } else if (!down && pressing) {
-                          pressing = false;
-                          touch(MotionEvent.ACTION_UP);
-                      }
-                      return true;
-                  }
-
-                  int dir;
-                  switch (code) {
-                      case KeyEvent.KEYCODE_DPAD_LEFT: dir = 0; break;
-                      case KeyEvent.KEYCODE_DPAD_RIGHT: dir = 1; break;
-                      case KeyEvent.KEYCODE_DPAD_UP: dir = 2; break;
-                      case KeyEvent.KEYCODE_DPAD_DOWN: dir = 3; break;
-                      default: return super.dispatchKeyEvent(e);
-                  }
-                  if (first && !pressing) {
-                      held[dir] = true;
-                      // A short tap moves a small, exact step
-                      move(dir == 0 ? -1 : dir == 1 ? 1 : 0, dir == 2 ? -1 : dir == 3 ? 1 : 0, 10 * density);
-                      if (!moving) {
-                          moving = true;
-                          holdStart = SystemClock.uptimeMillis();
-                          lastFrame = 0;
-                          Choreographer.getInstance().postFrameCallback(this);
-                      }
-                  } else if (!down) {
-                      held[dir] = false;
-                  }
-                  return true;
-              }
-
-              /** Smooth pointer movement while an arrow is held. It speeds up over time. */
-              @Override
-              public void doFrame(long nanos) {
-                  int dx = (held[1] ? 1 : 0) - (held[0] ? 1 : 0);
-                  int dy = (held[3] ? 1 : 0) - (held[2] ? 1 : 0);
-                  if (web == null || (!held[0] && !held[1] && !held[2] && !held[3])) {
-                      moving = false;
-                      return;
-                  }
-                  float seconds = lastFrame == 0 ? 0 : Math.min((nanos - lastFrame) / 1e9f, 0.05f);
-                  lastFrame = nanos;
-                  long time = SystemClock.uptimeMillis() - holdStart;
-                  if (time > 150) {
-                      float dpPerSecond = (220 + Math.min(time - 150, 1200) * 0.7f) * SPEEDS[speed];
-                      move(dx, dy, dpPerSecond * density * seconds);
-                  }
-                  Choreographer.getInstance().postFrameCallback(this);
-              }
-
-              private void stopMoving() {
-                  for (int i = 0; i < held.length; i++) held[i] = false;
-                  moving = false;
-                  Choreographer.getInstance().removeFrameCallback(this);
-              }
-
-              private void move(int dx, int dy, float step) {
-                  if (web == null) return;
-                  float maxX = web.getWidth() - 2;
-                  float maxY = web.getHeight() - 2;
-                  float nx = x + dx * step;
-                  float ny = y + dy * step;
-                  x = Math.max(1, Math.min(nx, maxX));
-                  y = Math.max(1, Math.min(ny, maxY));
-                  placeCursor();
-                  hover();
-
-                  // Pushing against the top or bottom edge scrolls, at a limited rate
-                  long now = SystemClock.uptimeMillis();
-                  if ((ny < 1 || ny > maxY) && now - lastScroll > 100) {
-                      lastScroll = now;
-                      scroll(ny < 1 ? 1f : -1f);
-                  }
-              }
-
-              private void handleBack(KeyEvent e) {
-                  if (e.getAction() == KeyEvent.ACTION_DOWN) {
-                      if (e.getRepeatCount() == 0) {
-                          backPressed = true;
-                          backLongHandled = false;
-                      } else if (!backLongHandled && fullscreenView == null
-                              && e.getEventTime() - e.getDownTime() >= 600) {
-                          backLongHandled = true;
-                          showMenu();
-                      }
-                      return;
-                  }
-                  // Ignore a release whose press went to the keyboard or a menu
-                  if (!backPressed) return;
-                  backPressed = false;
-                  if (backLongHandled || e.isCanceled()) return;
-
-                  if (fullscreenView != null) {
-                      exitFullscreen();
-                  } else if (web.canGoBack()) {
-                      web.goBack();
-                  } else if (SystemClock.uptimeMillis() - lastExitPress < 2000) {
-                      finish();
-                  } else {
-                      lastExitPress = SystemClock.uptimeMillis();
-                      toast("Press BACK again to exit");
-                  }
-              }
-
-              private void showMenu() {
-                  stopMoving();
-                  String[] items = {
-                      "Google Photos home",
-                      "Reload",
-                      cursorMode ? "Use arrow mode" : "Use pointer mode",
-                      "Pointer speed: " + SPEED_NAMES[speed] + " (change)",
-                      "Exit"
-                  };
-                  new AlertDialog.Builder(this)
-                      .setItems(items, (dialog, which) -> {
-                          if (which == 4) {
-                              finish();
-                              return;
-                          }
-                          if (web == null) return;
-                          if (which == 0) web.loadUrl(HOME_URL);
-                          if (which == 1) web.reload();
-                          if (which == 2) setCursorMode(!cursorMode);
-                          if (which == 3) {
-                              speed = (speed + 1) % SPEEDS.length;
-                              prefs.edit().putInt("speed", speed).apply();
-                              toast("Pointer speed: " + SPEED_NAMES[speed]);
-                          }
-                      })
-                      .show();
-              }
-
-              private void setCursorMode(boolean on) {
-                  if (pressing) {
-                      pressing = false;
-                      touch(MotionEvent.ACTION_CANCEL);
-                  }
-                  stopMoving();
-                  if (on == cursorMode) return;
-                  cursorMode = on;
-                  cursor.setVisibility(on && fullscreenView == null ? View.VISIBLE : View.GONE);
-                  if (web != null) web.requestFocus();
-                  toast(on ? "Pointer mode" : "Arrow mode: left / right changes photo");
-              }
-
-              private void placeCursor() {
-                  cursor.setTranslationX(x);
-                  cursor.setTranslationY(y);
-              }
-
-              private void touch(int action) {
-                  if (web == null) return;
-                  MotionEvent ev = MotionEvent.obtain(
-                      pressStart, SystemClock.uptimeMillis(), action, x, y, 0);
-                  ev.setSource(InputDevice.SOURCE_TOUCHSCREEN);
-                  web.dispatchTouchEvent(ev);
-                  ev.recycle();
-              }
-
-              /** Mouse hover, so the desktop page shows its buttons under the pointer. */
-              private void hover() {
-                  mouse(MotionEvent.ACTION_HOVER_MOVE, 0);
-              }
-
-              /** Mouse wheel at the pointer, so inner scrolling areas also move. */
-              private void scroll(float amount) {
-                  mouse(MotionEvent.ACTION_SCROLL, amount);
-              }
-
-              private void mouse(int action, float wheel) {
-                  if (web == null) return;
-                  MotionEvent.PointerProperties p = new MotionEvent.PointerProperties();
-                  p.id = 0;
-                  p.toolType = MotionEvent.TOOL_TYPE_MOUSE;
-                  MotionEvent.PointerCoords c = new MotionEvent.PointerCoords();
-                  c.x = x;
-                  c.y = y;
-                  c.setAxisValue(MotionEvent.AXIS_VSCROLL, wheel);
-                  long now = SystemClock.uptimeMillis();
-                  MotionEvent ev = MotionEvent.obtain(now, now, action, 1,
-                      new MotionEvent.PointerProperties[] { p },
-                      new MotionEvent.PointerCoords[] { c },
-                      0, 0, 1f, 1f, 0, 0, InputDevice.SOURCE_MOUSE, 0);
-                  web.dispatchGenericMotionEvent(ev);
-                  ev.recycle();
-              }
-
-              private void sendKey(KeyEvent source, int newCode) {
-                  web.dispatchKeyEvent(new KeyEvent(source.getDownTime(), source.getEventTime(),
-                      source.getAction(), newCode, source.getRepeatCount()));
-              }
-
-              private void exitFullscreen() {
-                  if (fullscreenView == null) return;
-                  root.removeView(fullscreenView);
-                  fullscreenView = null;
-                  WebChromeClient.CustomViewCallback callback = fullscreenCallback;
-                  fullscreenCallback = null;
-                  if (callback != null) callback.onCustomViewHidden();
-                  cursor.setVisibility(cursorMode ? View.VISIBLE : View.GONE);
-                  if (web != null) web.requestFocus();
-              }
-
-              private void toast(String text) {
-                  if (lastToast != null) lastToast.cancel();
-                  lastToast = Toast.makeText(this, text, Toast.LENGTH_SHORT);
-                  lastToast.show();
+                  return super.onKeyDown(keyCode, event);
               }
 
               @Override
-              public void onWindowFocusChanged(boolean hasFocus) {
-                  super.onWindowFocusChanged(hasFocus);
-                  if (!hasFocus) stopMoving(); // key releases can get lost behind menus
-              }
-
-              @Override
-              protected void onSaveInstanceState(Bundle out) {
-                  super.onSaveInstanceState(out);
-                  out.putString("url", lastUrl);
+              protected void onSaveInstanceState(Bundle outState) {
+                  super.onSaveInstanceState(outState);
+                  web.saveState(outState);
               }
 
               @Override
               protected void onResume() {
                   super.onResume();
-                  getWindow().getDecorView().setSystemUiVisibility(
-                      View.SYSTEM_UI_FLAG_FULLSCREEN
-                      | View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
-                      | View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY);
-                  if (web != null) web.onResume();
+                  web.onResume();
+                  web.resumeTimers();
               }
 
               @Override
               protected void onPause() {
-                  stopMoving();
-                  if (pressing) {
-                      pressing = false;
-                      touch(MotionEvent.ACTION_CANCEL);
-                  }
-                  if (web != null) web.onPause();
                   CookieManager.getInstance().flush();
+                  web.onPause();
                   super.onPause();
               }
 
               @Override
               protected void onDestroy() {
-                  stopMoving();
                   if (web != null) {
-                      root.removeView(web);
+                      ((ViewGroup) web.getParent()).removeView(web);
                       web.destroy();
-                      web = null;
                   }
                   super.onDestroy();
               }
           }
           EOF
 
-      - name: Build APK
+      - name: Prepare signing key
+        env:
+          KS_B64: ${{ secrets.KEYSTORE_BASE64 }}
+          KS_PASS: ${{ secrets.KEYSTORE_PASSWORD }}
+          KS_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KS_KEYPASS: ${{ secrets.KEY_PASSWORD }}
         run: |
-          gradle --no-daemon :app:assembleDebug
-          cp app/build/outputs/apk/debug/app-debug.apk photos-tv.apk
+          KS="$GITHUB_WORKSPACE/_android/app/release.jks"
+          if [ -n "$KS_B64" ]; then
+            echo "$KS_B64" | base64 -d > "$KS"
+            echo "KEYSTORE_PASSWORD=$KS_PASS" >> "$GITHUB_ENV"
+            echo "KEY_ALIAS=$KS_ALIAS" >> "$GITHUB_ENV"
+            echo "KEY_PASSWORD=${KS_KEYPASS:-$KS_PASS}" >> "$GITHUB_ENV"
+          else
+            echo "::warning::No KEYSTORE_BASE64 secret set. Using a throwaway key: this APK cannot be installed over a previous build signed with a different key (uninstall first)."
+            keytool -genkeypair -v -keystore "$KS" -storepass android -keypass android \
+              -alias key -keyalg RSA -keysize 2048 -validity 10000 \
+              -dname "CN=YtAdBlockTv, O=Local, C=US"
+            echo "KEYSTORE_PASSWORD=android" >> "$GITHUB_ENV"
+            echo "KEY_ALIAS=key" >> "$GITHUB_ENV"
+            echo "KEY_PASSWORD=android" >> "$GITHUB_ENV"
+          fi
+          echo "KEYSTORE_PATH=$KS" >> "$GITHUB_ENV"
 
-      - name: Upload APK
-        uses: actions/upload-artifact@v7
+      - name: Build release APK
+        run: gradle -p "$GITHUB_WORKSPACE/_android" assembleRelease --no-daemon --stacktrace
+
+      - name: Collect APK
+        run: |
+          mkdir -p dist
+          cp _android/app/build/outputs/apk/release/app-release.apk dist/YouTube-AdBlock-TV.apk
+          ls -l dist
+
+      - name: Upload APK artifact
+        uses: actions/upload-artifact@v4
         with:
-          name: photos-tv-apk
-          path: photos-tv.apk
-          if-no-files-found: error
+          name: YouTube-AdBlock-TV-apk
+          path: dist/YouTube-AdBlock-TV.apk
+
+      - name: Publish GitHub release (tags only)
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: dist/YouTube-AdBlock-TV.apk
